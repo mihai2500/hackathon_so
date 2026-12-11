@@ -1,0 +1,5 @@
+*.o
+app*
+core*
+compile_commands.json
+benchmark.png

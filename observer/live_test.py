@@ -99,9 +99,32 @@ def check_events(folder):
     print("Ring delivered 100 getpid calls")
 
 
+def check_threads(folder):
+    events = folder / "threads.json"
+    pid, out, _ = controlled(["-e", events, "-d", 1], """
+import threading
+worker = threading.Thread(target=lambda: time.sleep(0.01))
+worker.start()
+worker.join()
+child = os.fork()
+if not child:
+    os._exit(0)
+os.waitpid(child, 0)
+""")
+    rows = [e for e in map(json.loads, events.read_text().splitlines())
+            if e["event"].startswith("thread_")]
+    assert all(e["pid"] == pid for e in rows)
+    start, end = [e for e in rows if e["tid"] != pid]
+    assert start["event"] == "thread_start" and end["event"] == "thread_exit"
+    assert start["tid"] == end["tid"] and end["time_ns"] >= start["time_ns"]
+    assert json.loads(out)["event_drops"] == 0
+    print("Thread start and exit paired, fork excluded")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
         check_logging(Path(tmp))
         check_migrations()
         check_events(Path(tmp))
+        check_threads(Path(tmp))

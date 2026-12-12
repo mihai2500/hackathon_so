@@ -107,8 +107,8 @@ static __always_inline void record_syscall(__u32 nr, __u64 duration_ns,
 		metrics->errors++;
 }
 
-static __always_inline void emit_event(__u32 tid, __u32 nr, __u64 time_ns,
-				       __u64 duration_ns)
+static __always_inline void emit_event(__u32 kind, __u32 tid, __u32 nr,
+				       __u64 time_ns, __u64 duration_ns)
 {
 	struct trace_event_record *event;
 
@@ -122,6 +122,8 @@ static __always_inline void emit_event(__u32 tid, __u32 nr, __u64 time_ns,
 			cpu->event_drops++;
 		return;
 	}
+	event->tgid = target_tgid;
+	event->kind = kind;
 	event->tid = tid;
 	event->nr = nr;
 	event->time_ns = time_ns;
@@ -179,7 +181,8 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	duration_ns = end_ns - start.start_ns;
 	failed = ctx->ret < 0;
 	record_syscall(start.syscall_nr, duration_ns, failed);
-	emit_event((__u32)pid_tgid, start.syscall_nr, end_ns, duration_ns);
+	emit_event(EVENT_SYSCALL, (__u32)pid_tgid, start.syscall_nr, end_ns,
+		   duration_ns);
 	if (!cpu_stats)
 		return 0;
 
@@ -191,14 +194,28 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	return 0;
 }
 
+SEC("tp_btf/sched_process_fork")
+int BPF_PROG(on_thread_start, struct task_struct *parent, struct task_struct *child)
+{
+	(void)ctx;
+	(void)parent;
+	if (stream_events && BPF_CORE_READ(child, tgid) == target_tgid)
+		emit_event(EVENT_THREAD_START, BPF_CORE_READ(child, pid), 0,
+			   bpf_ktime_get_ns(), 0);
+	return 0;
+}
+
 SEC("tracepoint/sched/sched_process_exit")
 int on_thread_exit(void *ctx)
 {
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
 
 	(void)ctx;
-	if (is_target(pid_tgid))
+	if (is_target(pid_tgid)) {
 		bpf_map_delete_elem(&syscall_start, &pid_tgid);
+		emit_event(EVENT_THREAD_EXIT, (__u32)pid_tgid, 0,
+			   bpf_ktime_get_ns(), 0);
+	}
 	return 0;
 }
 

@@ -46,6 +46,15 @@ static int write_event(void *ctx, void *data, size_t size)
 
 	if (size != sizeof(*event))
 		return -EINVAL;
+	if (event->kind != EVENT_SYSCALL) {
+		const char *kind = event->kind == EVENT_THREAD_START ?
+					   "thread_start" : "thread_exit";
+
+		return fprintf(file, "{\"event\":\"%s\",\"pid\":%u,\"tid\":%u,"
+				     "\"time_ns\":%llu}\n",
+			       kind, event->tgid, event->tid, event->time_ns) < 0 ?
+			       -EIO : 0;
+	}
 	if (fprintf(file, "{\"event\":\"syscall\",\"tid\":%u,\"time_ns\":%llu,"
 			  "\"id\":%u,\"duration_ns\":%llu}\n",
 		    event->tid, event->time_ns, event->nr, event->duration_ns) < 0)

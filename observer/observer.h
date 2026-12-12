@@ -6,7 +6,15 @@
 #define SYSCALL_HIST_BUCKETS 5
 #define SYSCALL_NR_LIMIT 1024
 
+enum event_kind {
+	EVENT_SYSCALL,
+	EVENT_THREAD_START,
+	EVENT_THREAD_EXIT,
+};
+
 struct trace_event_record {
+	__u32 kind;
+	__u32 tgid;
 	__u64 time_ns;
 	__u64 duration_ns;
 	__u32 tid;

@@ -39,6 +39,10 @@ static int test_scheduler(void)
 			   "\"event_drops\":0,"
 			   "\"runnable_delay_ms\":0.000000,"
 			   "\"runnable_delay_histogram_us\":[0,0,0,0,0],"
+			   "\"off_cpu_time_ms\":0.000000,"
+			   "\"off_cpu_blocked_ms\":0.000000,"
+			   "\"off_cpu_runnable_ms\":0.000000,"
+			   "\"off_cpu_histogram_us\":[0,0,0,0,0],"
 			   "\"context_switches\":1}\n"));
 
 	prev = cur;
@@ -76,6 +80,9 @@ int main(void)
 	const struct syscall_stats values[] = {
 		{.duration_hist = {1, 2, 3, 4, 5},
 		 .runnable = {.total_ns = 1200000, .hist = {0, 0, 0, 1, 0}},
+		 .off_cpu = {.total_ns = 4200000, .hist = {0, 0, 0, 1, 0}},
+		 .blocked_ns = 3000000,
+		 .off_runnable_ns = 1200000,
 		 .cpu_migrations = 7,
 		 .event_drops = 7,
 		 .errors = 3,
@@ -138,6 +145,10 @@ int main(void)
 		     "\"event_drops\":5,"
 		     "\"runnable_delay_ms\":1.200000,"
 		     "\"runnable_delay_histogram_us\":[0,0,0,1,0],"
+		     "\"off_cpu_time_ms\":4.200000,"
+		     "\"off_cpu_blocked_ms\":3.000000,"
+		     "\"off_cpu_runnable_ms\":1.200000,"
+		     "\"off_cpu_histogram_us\":[0,0,0,1,0],"
 		     "\"context_switches\":0}\n") == 0);
 	CHECK(stats_format_json(line, 8, 1700000000, 42, &delta) == -1);
 
@@ -189,6 +200,8 @@ int main(void)
 	const struct syscall_stats quiet = stats_sum(values, 3, 1000);
 	delta = stats_delta(&quiet, &total, 1000);
 	CHECK(delta.syscall_count == 0);
+	CHECK(delta.stats.off_cpu.total_ns == 0);
+	CHECK(delta.stats.off_cpu.hist[3] == 0);
 	CHECK(delta.stats.runnable.total_ns == 0);
 	CHECK(delta.stats.runnable.hist[3] == 0);
 	CHECK(delta.stats.cpu_migrations == 0);

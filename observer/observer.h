@@ -68,6 +68,9 @@ struct duration_stats {
 
 struct syscall_stats {
 	struct duration_stats runnable;
+	struct duration_stats off_cpu;
+	__u64 blocked_ns;
+	__u64 off_runnable_ns;
 	struct scheduler_stats scheduler;
 	/* Completed syscalls, bucketed by duration. */
 	__u64 duration_hist[SYSCALL_HIST_BUCKETS];

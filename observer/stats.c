@@ -48,6 +48,11 @@ struct syscall_stats stats_sum(const struct syscall_stats *values,
 		total.scheduler.switches += s->scheduler.switches;
 		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 			total.duration_hist[b] += s->duration_hist[b];
+		total.off_cpu.total_ns += s->off_cpu.total_ns;
+		total.blocked_ns += s->blocked_ns;
+		total.off_runnable_ns += s->off_runnable_ns;
+		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+			total.off_cpu.hist[b] += s->off_cpu.hist[b];
 		total.runnable.total_ns += s->runnable.total_ns;
 		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 			total.runnable.hist[b] += s->runnable.hist[b];
@@ -73,6 +78,14 @@ struct syscall_interval stats_delta(const struct syscall_stats *current,
 			current->duration_hist[b] - previous->duration_hist[b];
 		delta.syscall_count += delta.stats.duration_hist[b];
 	}
+	delta.stats.off_cpu.total_ns =
+		current->off_cpu.total_ns - previous->off_cpu.total_ns;
+	delta.stats.blocked_ns = current->blocked_ns - previous->blocked_ns;
+	delta.stats.off_runnable_ns =
+		current->off_runnable_ns - previous->off_runnable_ns;
+	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		delta.stats.off_cpu.hist[b] =
+			current->off_cpu.hist[b] - previous->off_cpu.hist[b];
 	delta.stats.runnable.total_ns =
 		current->runnable.total_ns - previous->runnable.total_ns;
 	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
@@ -182,6 +195,9 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		       "\"event_drops\":%llu,"
 		       "\"runnable_delay_ms\":%.6f,"
 		       "\"runnable_delay_histogram_us\":[%llu,%llu,%llu,%llu,%llu],"
+		       "\"off_cpu_time_ms\":%.6f,\"off_cpu_blocked_ms\":%.6f,"
+		       "\"off_cpu_runnable_ms\":%.6f,"
+		       "\"off_cpu_histogram_us\":[%llu,%llu,%llu,%llu,%llu],"
 		       "\"context_switches\":%llu}\n",
 		       s->scheduler.balance_ns / 1000000.0, delta->cpu_percent,
 		       s->cpu_migrations,
@@ -189,6 +205,10 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		       s->runnable.total_ns / 1000000.0,
 		       s->runnable.hist[0], s->runnable.hist[1], s->runnable.hist[2],
 		       s->runnable.hist[3], s->runnable.hist[4],
+		       s->off_cpu.total_ns / 1000000.0, s->blocked_ns / 1000000.0,
+		       s->off_runnable_ns / 1000000.0,
+		       s->off_cpu.hist[0], s->off_cpu.hist[1], s->off_cpu.hist[2],
+		       s->off_cpu.hist[3], s->off_cpu.hist[4],
 		       s->scheduler.switches);
 	return len < 0 || (size_t)len >= size ? -1 : 0;
 }

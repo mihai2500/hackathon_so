@@ -181,6 +181,12 @@ time.sleep(.12)
     queued = sum(r["runnable_delay_ms"] for r in rows)
     assert waits > 0 and queued > 0, rows
     print("Runnable waits", waits, "queued ms", queued)
+    blocked = sum(r["off_cpu_blocked_ms"] for r in rows)
+    ready = sum(r["off_cpu_runnable_ms"] for r in rows)
+    total = sum(r["off_cpu_time_ms"] for r in rows)
+    assert total + 0.001 >= blocked + ready and blocked >= 100 and ready > 0
+    assert sum(r["off_cpu_histogram_us"][-1] for r in rows) >= 1
+    print("Off CPU ms", total, "blocked", blocked, "runnable", ready)
 
 
 if __name__ == "__main__":

@@ -94,12 +94,17 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 	return 4;
 }
 
+struct wait_start {
+	__u64 off_ns;
+	__u64 ready_ns;
+};
+
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 16384);
 	__type(key, __u32);
-	__type(value, __u64);
-} ready_since SEC(".maps");
+	__type(value, struct wait_start);
+} thread_waits SEC(".maps");
 
 static __always_inline void add_duration(struct duration_stats *stats, __u64 ns)
 {
@@ -115,9 +120,13 @@ static __always_inline int record_ready(struct task_struct *task)
 {
 	if (observation_start_ns && BPF_CORE_READ(task, tgid) == target_tgid) {
 		__u32 tid = BPF_CORE_READ(task, pid);
-		__u64 now = bpf_ktime_get_ns();
+		struct wait_start *wait = bpf_map_lookup_elem(&thread_waits, &tid);
+		struct wait_start wake = {.ready_ns = bpf_ktime_get_ns()};
 
-		bpf_map_update_elem(&ready_since, &tid, &now, BPF_ANY);
+		if (wait)
+			wait->ready_ns = wake.ready_ns;
+		else
+			bpf_map_update_elem(&thread_waits, &tid, &wake, BPF_NOEXIST);
 	}
 	return 0;
 }
@@ -290,7 +299,7 @@ int on_thread_exit(void *ctx)
 		bpf_map_delete_elem(&syscall_start, &pid_tgid);
 		__u32 tid = (__u32)pid_tgid;
 
-		bpf_map_delete_elem(&ready_since, &tid);
+		bpf_map_delete_elem(&thread_waits, &tid);
 		emit_event(EVENT_THREAD_EXIT, (__u32)pid_tgid, 0,
 			   bpf_ktime_get_ns(), 0, 0);
 	}
@@ -320,21 +329,33 @@ int BPF_PROG(on_sched_switch, bool preempt, struct task_struct *prev,
 		return 0;
 	now = bpf_ktime_get_ns();
 	scheduler_switch(&cpu->scheduler, outgoing, incoming, now, start);
-	if (outgoing && (preempt || prev_state == 0)) {
+	/* Exit cleanup precedes the final switch. Never reopen a dead task. */
+	if (outgoing && !BPF_CORE_READ(prev, exit_state)) {
 		__u32 tid = BPF_CORE_READ(prev, pid);
+		struct wait_start wait = {
+			.off_ns = now,
+			.ready_ns = (preempt || prev_state == 0) ? now : 0,
+		};
 
-		bpf_map_update_elem(&ready_since, &tid, &now, BPF_ANY);
+		bpf_map_update_elem(&thread_waits, &tid, &wait, BPF_ANY);
 	}
 	if (incoming) {
 		__u32 tid = BPF_CORE_READ(next, pid);
-		__u64 *ready = bpf_map_lookup_elem(&ready_since, &tid);
+		struct wait_start *entry = bpf_map_lookup_elem(&thread_waits, &tid);
 
-		if (ready) {
-			__u64 queued = *ready;
+		if (entry) {
+			struct wait_start wait = *entry;
 
-			bpf_map_delete_elem(&ready_since, &tid);
-			if (queued <= now)
-				add_duration(&cpu->runnable, now - queued);
+			bpf_map_delete_elem(&thread_waits, &tid);
+			if (wait.ready_ns && wait.ready_ns <= now)
+				add_duration(&cpu->runnable, now - wait.ready_ns);
+			if (wait.off_ns && wait.off_ns <= now) {
+				add_duration(&cpu->off_cpu, now - wait.off_ns);
+				if (wait.ready_ns >= wait.off_ns && wait.ready_ns <= now) {
+					cpu->blocked_ns += wait.ready_ns - wait.off_ns;
+					cpu->off_runnable_ns += now - wait.ready_ns;
+				}
+			}
 		}
 	}
 	return 0;

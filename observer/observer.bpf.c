@@ -9,12 +9,12 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
 const volatile __u32 target_tgid;
 
-/* Syscall entry time per thread */
+/* Syscall entry state per thread */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 16384);
 	__type(key, __u64);   /* pid_tgid */
-	__type(value, __u64); /* entry time, ns */
+	__type(value, struct syscall_start_record);
 } syscall_start SEC(".maps");
 
 struct {
@@ -23,6 +23,23 @@ struct {
 	__type(key, __u32);
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
+
+struct syscall_metrics_map {
+	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+	__uint(max_entries, SYSCALL_NR_LIMIT);
+	__type(key, __u32);
+	__type(value, struct syscall_metrics);
+} syscall_metrics_a SEC(".maps"), syscall_metrics_b SEC(".maps");
+
+/* User space switches the active map before draining the previous interval. */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY_OF_MAPS);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__array(values, struct syscall_metrics_map);
+} active_syscall_metrics SEC(".maps") = {
+	.values = {&syscall_metrics_a},
+};
 
 static __always_inline bool is_target(__u64 pid_tgid)
 {
@@ -49,19 +66,54 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 	return 4;
 }
 
+static __always_inline void record_syscall(__u32 nr, __u64 duration_ns,
+					   bool failed)
+{
+	struct syscall_metrics *metrics;
+	__u32 zero = 0;
+	void *active;
+
+	if (nr >= SYSCALL_NR_LIMIT)
+		return;
+
+	active = bpf_map_lookup_elem(&active_syscall_metrics, &zero);
+	if (!active)
+		return;
+
+	metrics = bpf_map_lookup_elem(active, &nr);
+	if (!metrics) {
+		struct syscall_metrics initial = {};
+
+		/* Another CPU may have inserted this ID after the lookup. */
+		bpf_map_update_elem(active, &nr, &initial, BPF_NOEXIST);
+		metrics = bpf_map_lookup_elem(active, &nr);
+		if (!metrics)
+			return;
+	}
+	metrics->count++;
+	metrics->total_ns += duration_ns;
+	if (duration_ns > metrics->max_ns)
+		metrics->max_ns = duration_ns;
+	if (failed)
+		metrics->errors++;
+}
+
 SEC("tracepoint/raw_syscalls/sys_enter")
-int on_sys_enter(void *ctx)
+int on_sys_enter(struct trace_event_raw_sys_enter *ctx)
 {
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
+	struct syscall_start_record start = {.syscall_nr = SYSCALL_NR_LIMIT};
 	struct syscall_stats *cpu_stats;
-	__u64 start_ns;
+	long nr;
 
-	(void)ctx;
 	if (!is_target(pid_tgid))
 		return 0;
 
-	start_ns = bpf_ktime_get_ns();
-	if (bpf_map_update_elem(&syscall_start, &pid_tgid, &start_ns, BPF_ANY)) {
+	start.start_ns = bpf_ktime_get_ns();
+	nr = ctx->id;
+	if (nr >= 0 && nr < SYSCALL_NR_LIMIT)
+		start.syscall_nr = nr;
+	if (bpf_map_update_elem(&syscall_start, &pid_tgid, &start, BPF_ANY)) {
 		cpu_stats = this_cpu_stats();
 		if (cpu_stats)
 			cpu_stats->start_failures++;
@@ -73,32 +125,36 @@ SEC("tracepoint/raw_syscalls/sys_exit")
 int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
+	struct syscall_start_record *entry, start;
 	struct syscall_stats *cpu_stats;
 	__u64 end_ns, duration_ns;
-	__u64 *start_ns;
 	__u32 bucket;
+	bool failed;
 
 	if (!is_target(pid_tgid))
 		return 0;
 
 	end_ns = bpf_ktime_get_ns();
-	start_ns = bpf_map_lookup_elem(&syscall_start, &pid_tgid);
+	entry = bpf_map_lookup_elem(&syscall_start, &pid_tgid);
 	cpu_stats = this_cpu_stats();
-	if (!start_ns) {
+	if (!entry) {
 		if (cpu_stats)
 			cpu_stats->unmatched_exits++;
 		return 0;
 	}
 
-	duration_ns = end_ns - *start_ns;
+	start = *entry;
 	bpf_map_delete_elem(&syscall_start, &pid_tgid);
+	duration_ns = end_ns - start.start_ns;
+	failed = ctx->ret < 0;
+	record_syscall(start.syscall_nr, duration_ns, failed);
 	if (!cpu_stats)
 		return 0;
 
 	bucket = duration_bucket(duration_ns);
 	if (bucket < SYSCALL_HIST_BUCKETS)
 		cpu_stats->duration_hist[bucket]++;
-	if (ctx->ret < 0)
+	if (failed)
 		cpu_stats->errors++;
 	return 0;
 }

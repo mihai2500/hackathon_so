@@ -8,15 +8,32 @@
 
 #include "observer.h"
 
+#define SYSCALL_TOP_COUNT 5
+
+struct syscall_rank {
+	__u32 id;
+	struct syscall_metrics metrics;
+};
+
+struct syscall_top {
+	struct syscall_rank entries[SYSCALL_TOP_COUNT];
+	size_t count;
+};
+
 struct syscall_interval {
 	struct syscall_stats stats;
 	__u64 syscall_count;
+	struct syscall_top top;
 };
 
 struct syscall_stats stats_sum(const struct syscall_stats *values,
 			       int num_cpus);
 struct syscall_interval stats_delta(const struct syscall_stats *current,
 				    const struct syscall_stats *previous);
+struct syscall_metrics syscall_metrics_sum(const struct syscall_metrics *values,
+					   int num_cpus);
+void stats_top_add(struct syscall_top *top, __u32 id,
+		   const struct syscall_metrics *metrics);
 
 /* Format one newline-terminated sample, returning -1 on error or truncation. */
 int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,

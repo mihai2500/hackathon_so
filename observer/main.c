@@ -38,7 +38,7 @@ static int parse_pid(const char *str, pid_t *pid)
 
 static int print_sample(pid_t pid, const struct syscall_interval *delta)
 {
-	char line[512];
+	char line[2048];
 	time_t timestamp = time(NULL);
 
 	if (timestamp == (time_t)-1) {
@@ -56,13 +56,38 @@ static int print_sample(pid_t pid, const struct syscall_interval *delta)
 	return 0;
 }
 
+static int read_syscall_top(const struct bpf_map *completed,
+			    struct syscall_metrics *values, int num_cpus,
+			    struct syscall_top *top)
+{
+	__u32 id;
+	int err;
+
+	/* Each interval starts empty, so retired counters are zero-based deltas. */
+	while (!(err = bpf_map__get_next_key(completed, NULL, &id, sizeof(id)))) {
+		struct syscall_metrics total;
+
+		err = bpf_map__lookup_and_delete_elem(
+			completed, &id, sizeof(id), values,
+			(size_t)num_cpus * sizeof(*values), 0);
+		if (err)
+			return err;
+		total = syscall_metrics_sum(values, num_cpus);
+		stats_top_add(top, id, &total);
+	}
+	return err == -ENOENT ? 0 : err;
+}
+
 int main(int argc, char **argv)
 {
 	const struct sigaction action = {.sa_handler = on_signal};
 	const __u32 key = 0;
 	struct syscall_stats prev = {0};
 	struct syscall_stats *values = NULL;
+	struct syscall_metrics *syscall_values = NULL;
 	struct observer_bpf *skel = NULL;
+	const struct bpf_map *active_metrics, *idle_metrics;
+	struct timespec deadline;
 	int ret = 1;
 	int num_cpus;
 	pid_t pid;
@@ -74,9 +99,9 @@ int main(int argc, char **argv)
 	}
 
 	num_cpus = libbpf_num_possible_cpus();
-	if (num_cpus < 0) {
+	if (num_cpus <= 0) {
 		fprintf(stderr, "Cannot determine CPU count: %s\n",
-			strerror(-num_cpus));
+			num_cpus < 0 ? strerror(-num_cpus) : "no possible CPUs");
 		return 1;
 	}
 
@@ -87,7 +112,8 @@ int main(int argc, char **argv)
 	}
 
 	values = calloc((size_t)num_cpus, sizeof(*values));
-	if (!values) {
+	syscall_values = calloc((size_t)num_cpus, sizeof(*syscall_values));
+	if (!values || !syscall_values) {
 		perror("calloc");
 		goto out;
 	}
@@ -111,16 +137,44 @@ int main(int argc, char **argv)
 			strerror(-err));
 		goto out;
 	}
+	active_metrics = skel->maps.syscall_metrics_a;
+	idle_metrics = skel->maps.syscall_metrics_b;
+	if (clock_gettime(CLOCK_MONOTONIC, &deadline)) {
+		perror("clock_gettime");
+		goto out;
+	}
 
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 
 	while (!stopping) {
+		const struct bpf_map *completed = active_metrics;
+		int next_map_fd = bpf_map__fd(idle_metrics);
 		struct syscall_stats cur;
 		struct syscall_interval delta;
 
-		sleep(SAMPLE_INTERVAL_SEC);
+		deadline.tv_sec += SAMPLE_INTERVAL_SEC;
+		err = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline,
+				     NULL);
 		if (stopping)
 			break;
+		if (err) {
+			fprintf(stderr, "Sampling wait failed: %s\n", strerror(err));
+			goto out;
+		}
+
+		/* The map swap waits for BPF writers to leave the old map. */
+		err = bpf_map__update_elem(skel->maps.active_syscall_metrics, &key,
+					  sizeof(key), &next_map_fd,
+					  sizeof(next_map_fd), 0);
+		if (err) {
+			if (err == -EINTR && stopping)
+				break;
+			fprintf(stderr, "Failed to switch syscall metrics map: %s\n",
+				strerror(-err));
+			goto out;
+		}
+		active_metrics = idle_metrics;
+		idle_metrics = completed;
 
 		err = bpf_map__lookup_elem(
 			skel->maps.stats, &key, sizeof(key), values,
@@ -134,6 +188,14 @@ int main(int argc, char **argv)
 		}
 		cur = stats_sum(values, num_cpus);
 		delta = stats_delta(&cur, &prev);
+		err = read_syscall_top(completed, syscall_values, num_cpus, &delta.top);
+		if (err) {
+			if (err == -EINTR && stopping)
+				break;
+			fprintf(stderr, "Failed to read per-syscall metrics: %s\n",
+				strerror(-err));
+			goto out;
+		}
 		if (print_sample(pid, &delta))
 			goto out;
 		prev = cur;
@@ -142,6 +204,7 @@ int main(int argc, char **argv)
 
 out:
 	observer_bpf__destroy(skel);
+	free(syscall_values);
 	free(values);
 	return ret;
 }

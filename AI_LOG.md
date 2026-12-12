@@ -69,3 +69,23 @@ The first live run loaded and attached the programs but returned zero counts whe
 | `ASAN_OPTIONS=detect_leaks=0 python3 "$D/check.py"` | A temporary harness wrapped libbpf load, attach, CPU count and map lookup. The real sampling loop flushed two parseable lines one second apart with counts 11 and 0, exited cleanly on both SIGINT and SIGTERM, and kept stdout empty on CPU-count and lookup failures. Leak detection was disabled only for sandboxed smoke checks. |
 | `ASAN_OPTIONS=detect_leaks=0 "$D/bazel-bin/observer/observer" $$ > "$D/plain.stdout" 2> "$D/plain.stderr"` | BPF load failed with `Operation not permitted`. Stdout was empty. Attachment was never reached. |
 | `sudo -n timeout -s INT 3 "$D/bazel-bin/observer/observer" $$ > "$D/live.json" 2> "$D/live.err"` | Sudo required a password. Privileged live capture remains pending, as does kernel accounting in TODOs 1–4. |
+
+### Milestone 3, Bonus #1 — Per-syscall breakdown and top five by latency
+
+**Problem & Design Thinking:** The core histogram shows how long calls took, but cannot attribute the time to syscall IDs. The entry hook now pairs the native syscall ID with the thread's start time. The exit hook updates a bounded per-CPU hash with count, total nanoseconds, maximum nanoseconds and errors. At each one-second tick the loader swaps the active map, then reads and clears the retired map. This yields deltas from an empty interval baseline and a maximum for the interval. The loader reduces the CPU slots, ranks by total nanoseconds and appends `top_syscalls` to the seven core fields. The extra map lookups and two maps trade memory and some tracing overhead for interval-scoped attribution. Core totals and the bonus use separate snapshots, so activity at the boundary can be credited to adjacent samples. [Technical plan](PLAN.md)
+
+**How AI Was Used:** The user specified Bonus #1, the JSON fields and the evaluation commands. On `feat/bonuses` at base `15065f9`, Codex implemented the BPF and loader changes, extended the existing stats test, and ran a controlled live WSL check. A temporary C target and libbpf probe supplied known syscall durations, a failing `close`, and the target's kernel TGID. The probe used PID namespace metadata for identity. The observer collected its metrics through eBPF.
+
+**Verification:** The following checks ran from PowerShell in the root Bazel workspace.
+
+| Exact command | Observed result |
+| --- | --- |
+| `wsl bazel build //example:counter //observer:observer` | Both affected binaries built. |
+| `wsl bazel build //...` | All 33 workspace targets built successfully in the final check. |
+| `wsl bazel test //...` | Passed 1/1. Tests cover core JSON compatibility, per-CPU sums and maximum, tie ordering, the five-row cap, unknown names, quiet samples and truncation. |
+| `wsl bazel test //observer:stats_test --copt=-Werror --copt=-fsanitize=undefined --linkopt=-fsanitize=undefined` | Passed 1/1 with host warnings treated as errors and UBSan enabled. |
+| `wsl python3 /tmp/tmp.eVQ0LnOqaD/verify.py build` | Compiled the temporary target and TGID probe as the ordinary user. |
+| `wsl -u root timeout 20s python3 /tmp/tmp.eVQ0LnOqaD/verify.py run` | The real observer loaded and attached. Three JSON rows arrived one second apart with all seven core keys and the bonus array. The first interval recorded two `nanosleep` calls totaling 120,602 µs with a maximum of 90,439 µs and one failing `close`. The second interval recorded one `nanosleep` with a maximum of 5,168 µs. The third emitted an empty `top_syscalls` array and zero completed calls. The observer exited cleanly on SIGTERM. |
+| `wsl git diff --check` and `wsl git diff --exit-code -- market-data cpu-intensive io-intensive run.sh` | Both passed. |
+
+The live harness translated WSL PID `30090` to kernel TGID `30555` for the existing TGID filter. Bonus runs on the course VM and evidence for `REPORT.md` remain part of the team's benchmark work.

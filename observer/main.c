@@ -12,8 +12,6 @@
 #include "stats.h"
 #include "observer.skel.h"
 
-#define SAMPLE_INTERVAL_SEC 1
-
 static volatile sig_atomic_t stopping;
 
 static void on_signal(int sign)
@@ -27,7 +25,7 @@ static __u64 monotonic_ns(const struct timespec *ts)
 	return (__u64)ts->tv_sec * 1000000000ULL + ts->tv_nsec;
 }
 
-static int parse_pid(const char *str, pid_t *pid)
+static int parse_positive(const char *str, int *value)
 {
 	char *end;
 	long val;
@@ -37,7 +35,7 @@ static int parse_pid(const char *str, pid_t *pid)
 	if (errno || end == str || *end || val <= 0 || val > INT_MAX)
 		return -1;
 
-	*pid = (pid_t)val;
+	*value = (int)val;
 	return 0;
 }
 
@@ -100,8 +98,33 @@ int main(int argc, char **argv)
 	pid_t pid;
 	int err;
 
-	if (argc != 2 || parse_pid(argv[1], &pid)) {
-		fprintf(stderr, "Usage: %s PID\n", argv[0]);
+	int interval = 1, duration = 0, opt;
+	const char *output = NULL;
+	long remaining;
+
+	while ((opt = getopt(argc, argv, "i:d:o:h")) != -1) {
+		switch (opt) {
+		case 'i':
+			if (parse_positive(optarg, &interval))
+				goto usage;
+			break;
+		case 'd':
+			if (parse_positive(optarg, &duration))
+				goto usage;
+			break;
+		case 'o':
+			output = optarg;
+			break;
+		default:
+			goto usage;
+		}
+	}
+	if (argc - optind != 1 || parse_positive(argv[optind], &pid) ||
+	    duration % interval)
+		goto usage;
+	remaining = duration ? duration / interval : -1;
+	if (output && !freopen(output, "wx", stdout)) {
+		perror(output);
 		return 1;
 	}
 
@@ -155,14 +178,14 @@ int main(int argc, char **argv)
 	skel->bss->observation_start_ns = previous_ns;
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 
-	while (!stopping) {
+	while (!stopping && remaining) {
 		const struct bpf_map *completed = active_metrics;
 		int next_map_fd = bpf_map__fd(idle_metrics);
 		__u64 now_ns;
 		struct syscall_stats cur;
 		struct syscall_interval delta;
 
-		deadline.tv_sec += SAMPLE_INTERVAL_SEC;
+		deadline.tv_sec += interval;
 		err = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline,
 				     NULL);
 		if (stopping)
@@ -220,6 +243,8 @@ int main(int argc, char **argv)
 				cur.scheduler.balance_ns - prev.scheduler.balance_ns);
 		previous_ns = now_ns;
 		prev = cur;
+		if (remaining > 0)
+			remaining--;
 	}
 	ret = 0;
 
@@ -227,5 +252,14 @@ out:
 	observer_bpf__destroy(skel);
 	free(syscall_values);
 	free(values);
+	if (output && fclose(stdout)) {
+		perror("close output");
+		return 1;
+	}
 	return ret;
+
+usage:
+	fprintf(stderr, "Usage: %s [-i seconds] [-d seconds] [-o new-file] PID\n"
+			"Duration must be a multiple of the interval.\n", argv[0]);
+	return opt == 'h' ? 0 : 1;
 }

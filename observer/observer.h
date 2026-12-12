@@ -6,6 +6,13 @@
 #define SYSCALL_HIST_BUCKETS 5
 #define SYSCALL_NR_LIMIT 1024
 
+struct trace_event_record {
+	__u64 time_ns;
+	__u64 duration_ns;
+	__u32 tid;
+	__u32 nr;
+};
+
 struct syscall_start_record {
 	__u64 start_ns;
 	__u32 syscall_nr;
@@ -50,6 +57,7 @@ struct syscall_stats {
 	__u64 duration_hist[SYSCALL_HIST_BUCKETS];
 	/* Negative return values. */
 	__u64 errors;
+	__u64 event_drops;
 	__u64 cpu_migrations;
 	/* Exits without a recorded entry. */
 	__u64 unmatched_exits;

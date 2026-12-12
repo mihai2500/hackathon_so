@@ -39,6 +39,20 @@ static int parse_positive(const char *str, int *value)
 	return 0;
 }
 
+static int write_event(void *ctx, void *data, size_t size)
+{
+	const struct trace_event_record *event = data;
+	FILE *file = ctx;
+
+	if (size != sizeof(*event))
+		return -EINVAL;
+	if (fprintf(file, "{\"event\":\"syscall\",\"tid\":%u,\"time_ns\":%llu,"
+			  "\"id\":%u,\"duration_ns\":%llu}\n",
+		    event->tid, event->time_ns, event->nr, event->duration_ns) < 0)
+		return -EIO;
+	return 0;
+}
+
 static int print_sample(pid_t pid, const struct syscall_interval *delta)
 {
 	char line[2048];
@@ -101,11 +115,16 @@ int main(int argc, char **argv)
 	int err;
 
 	int interval = 1, duration = 0, opt;
-	const char *output = NULL;
+	const char *output = NULL, *event_path = NULL;
+	struct ring_buffer *ring = NULL;
+	FILE *events = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "i:d:o:l:qvh")) != -1) {
+	while ((opt = getopt(argc, argv, "i:d:o:l:e:qvh")) != -1) {
 		switch (opt) {
+		case 'e':
+			event_path = optarg;
+			break;
 		case 'v':
 			show_timing = 1;
 			break;
@@ -182,12 +201,26 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	skel->rodata->target_tgid = pid;
+	skel->rodata->stream_events = event_path != NULL;
 
 	err = observer_bpf__load(skel);
 	if (err) {
 		fprintf(stderr, "Failed to load BPF programs: %s\n",
 			strerror(-err));
 		goto out;
+	}
+	if (event_path) {
+		events = fopen(event_path, "wx");
+		if (!events) {
+			perror(event_path);
+			goto out;
+		}
+		ring = ring_buffer__new(bpf_map__fd(skel->maps.events),
+					write_event, events, NULL);
+		if (!ring) {
+			perror("create ring consumer");
+			goto out;
+		}
 	}
 	err = observer_bpf__attach(skel);
 	if (err) {
@@ -264,6 +297,10 @@ int main(int argc, char **argv)
 				strerror(-err));
 			goto out;
 		}
+		if (ring && (ring_buffer__consume(ring) < 0 || fflush(events))) {
+			fprintf(stderr, "Failed to write event stream\n");
+			goto out;
+		}
 		if (print_sample(pid, &delta))
 			goto out;
 		if (show_timing)
@@ -278,6 +315,11 @@ int main(int argc, char **argv)
 	ret = 0;
 
 out:
+	ring_buffer__free(ring);
+	if (events && fclose(events)) {
+		perror("close event stream");
+		ret = 1;
+	}
 	observer_bpf__destroy(skel);
 	free(syscall_values);
 	free(values);
@@ -288,7 +330,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID\n"
+	fprintf(stderr, "Usage: %s [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;
 }

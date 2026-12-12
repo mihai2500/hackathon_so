@@ -11,6 +11,12 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
 const volatile __u32 target_tgid;
 volatile __u64 observation_start_ns;
+const volatile __u32 stream_events;
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 20);
+} events SEC(".maps");
 
 /* Syscall entry state per thread */
 struct {
@@ -101,6 +107,28 @@ static __always_inline void record_syscall(__u32 nr, __u64 duration_ns,
 		metrics->errors++;
 }
 
+static __always_inline void emit_event(__u32 tid, __u32 nr, __u64 time_ns,
+				       __u64 duration_ns)
+{
+	struct trace_event_record *event;
+
+	if (!stream_events)
+		return;
+	event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
+	if (!event) {
+		struct syscall_stats *cpu = this_cpu_stats();
+
+		if (cpu)
+			cpu->event_drops++;
+		return;
+	}
+	event->tid = tid;
+	event->nr = nr;
+	event->time_ns = time_ns;
+	event->duration_ns = duration_ns;
+	bpf_ringbuf_submit(event, 0);
+}
+
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(struct trace_event_raw_sys_enter *ctx)
 {
@@ -151,6 +179,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	duration_ns = end_ns - start.start_ns;
 	failed = ctx->ret < 0;
 	record_syscall(start.syscall_nr, duration_ns, failed);
+	emit_event((__u32)pid_tgid, start.syscall_nr, end_ns, duration_ns);
 	if (!cpu_stats)
 		return 0;
 

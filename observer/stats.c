@@ -50,6 +50,7 @@ struct syscall_stats stats_sum(const struct syscall_stats *values,
 			total.duration_hist[b] += s->duration_hist[b];
 		total.errors += s->errors;
 		total.cpu_migrations += s->cpu_migrations;
+		total.event_drops += s->event_drops;
 		total.unmatched_exits += s->unmatched_exits;
 		total.start_failures += s->start_failures;
 	}
@@ -71,6 +72,7 @@ struct syscall_interval stats_delta(const struct syscall_stats *current,
 	}
 	delta.stats.errors = current->errors - previous->errors;
 	delta.stats.cpu_migrations = current->cpu_migrations - previous->cpu_migrations;
+	delta.stats.event_drops = current->event_drops - previous->event_drops;
 	delta.stats.unmatched_exits =
 		current->unmatched_exits - previous->unmatched_exits;
 	delta.stats.start_failures =
@@ -169,9 +171,11 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 	len = snprintf(buf, size,
 		       "],\"cpu_time_ms\":%.6f,\"cpu_percent\":%.6f,"
 		       "\"cpu_migrations\":%llu,"
+		       "\"event_drops\":%llu,"
 		       "\"context_switches\":%llu}\n",
 		       s->scheduler.balance_ns / 1000000.0, delta->cpu_percent,
 		       s->cpu_migrations,
+		       s->event_drops,
 		       s->scheduler.switches);
 	return len < 0 || (size_t)len >= size ? -1 : 0;
 }

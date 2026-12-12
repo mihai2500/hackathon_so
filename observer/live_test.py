@@ -87,8 +87,21 @@ for cpu in (a, b, a):
     print("Migrations", count)
 
 
+def check_events(folder):
+    events = folder / "events.json"
+    pid, out, _ = controlled(["-e", events, "-d", 1],
+                             "for _ in range(100): os.getpid()")
+    rows = list(map(json.loads, events.read_text().splitlines()))
+    calls = [e for e in rows if e["event"] == "syscall"]
+    assert sum(e["id"] == 39 for e in calls) == 100  # x86-64 getpid
+    assert all(e["tid"] == pid and e["duration_ns"] >= 0 for e in calls)
+    assert json.loads(out)["event_drops"] == 0
+    print("Ring delivered 100 getpid calls")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
         check_logging(Path(tmp))
         check_migrations()
+        check_events(Path(tmp))

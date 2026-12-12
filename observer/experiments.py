@@ -71,8 +71,41 @@ with open({str(result)!r}, "x") as f: f.write(str(elapsed))
                           median_change_percent=statistics.median(changes))))
 
 
+def backpressure():
+    """Compare two independent 200-message bursts over UNIX datagrams."""
+    for pause in (0, 0.001):
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Path(tmp) / "events.json"
+            code = f"""
+import socket
+tx, rx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+child = os.fork()
+if not child:
+    tx.close()
+    for seq in range(200):
+        assert rx.recv(128) == seq.to_bytes(128, "big")
+        if {pause}: time.sleep({pause})
+    os._exit(0)
+rx.close()
+for seq in range(200):
+    assert tx.send(seq.to_bytes(128, "big")) == 128
+assert os.waitpid(child, 0)[1] == 0
+"""
+            _, out, _ = controlled(["-e", events, "-d", 1], code)
+            row = json.loads(out)
+            assert not row["event_drops"], row
+            # x86-64 send on a connected datagram socket uses sendto.
+            sends = [e["duration_ns"] for e in map(json.loads, events.read_text().splitlines())
+                     if e["event"] == "syscall" and e["id"] == 44]
+            assert len(sends) == 200, len(sends)
+            print(json.dumps(dict(pause_ms=pause * 1000, sends=len(sends),
+                                  send_total_ms=sum(sends) / 1e6,
+                                  sends_over_1ms=sum(t >= 1_000_000 for t in sends))))
+
+
 if __name__ == "__main__":
-    experiments = {"compare": compare, "overhead": overhead}
+    experiments = {"compare": compare, "overhead": overhead, "burst": backpressure}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("experiment", choices=experiments)
     experiments[parser.parse_args().experiment]()

@@ -5,3 +5,6 @@ compile_commands.json
 benchmark.png
 vmlinux.h
 *.bpf.o
+
+bazel-*
+MODULE.bazel.lock

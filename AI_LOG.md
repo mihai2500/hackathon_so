@@ -30,3 +30,13 @@ The build, verifier load, tracepoint attachment and live JSON checks are schedul
 | `wsl git ls-files --stage run.sh` | The runner is tracked as mode 100644. Invoking it with Bash works independently of the executable bit. |
 | `wsl git diff --check` | The tracked documentation edit passed the whitespace check. |
 | `wsl bazel version` | Reported `bazel: command not found` during the earlier pass. The current verification above confirms the version is now available. |
+
+### Entry #2 — Kernel syscall accounting (TODOs 1–4)
+
+**Problem & Design Thinking:** The kernel needs to correlate syscall entry and exit across threads and CPUs. A shared hash stores each thread's monotonic start timestamp. Exit handling removes the entry and accounts for its duration and negative return in the current CPU's stats. An exit without an entry increments `unmatched_exits`. A failed timestamp update increments `start_failures`, and thread teardown removes starts for calls that never return. The shared stats layout supports the loader's planned one-second aggregation.
+
+**How AI Was Used:** The user chose Teammate A's role and asked to start. The agent implemented TODOs 1–4 in `observer/observer.bpf.c`, built the workspace and verified the kernel path with a temporary libbpf test harness. Teammate B's loader TODOs remain open. The test harness and the WSL PID translation probe were temporary files outside the repository.
+
+**Verification:** `wsl bazel build //example:counter //observer:observer` and `wsl bazel build //...` passed. The agent compiled the temporary harness with `wsl cc -I"$dir" -Wall -Wextra -Iobserver -Ibazel-bin/observer "$dir/smoke.c" -lbpf -o "$dir/smoke"` and ran it with `wsl -u root timeout 10s "$dir/smoke"`, where `$dir` was the temporary WSL directory. The harness called the source bucket function at each cutoff and one nanosecond below. All eight checks passed.
+
+The first live run loaded and attached the programs but returned zero counts when configured with the WSL namespace PID. A temporary BPF probe compared that PID with the kernel TGID. For the successful run, WSL PID `18038` mapped to kernel TGID `18460`. With the kernel TGID configured, the unmodified generated observer object loaded and attached, then recorded one matched negative return, one unmatched exit from a read in flight at attach, two matched completions in buckets 1 and 4 (zero-based), zero start failures and an empty start map after target exit. The real loader's interval JSON and forced map saturation still require verification. The supplied WSL runner passes namespace-local PIDs, so use the course VM for matrix evidence until namespace-aware target selection is implemented. `wsl git diff --check` passed.

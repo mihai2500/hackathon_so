@@ -57,3 +57,21 @@ Use the existing header as the contract for the required work. Agree on bonus sc
 - **Explain time away from the CPU.** Use `sched_switch` for CPU time and switch-outs, `sched_wakeup[_new]` and switch-in for runnable delay, and `sched_migrate_task` for migrations. Track timestamps per target TID across CPUs. Resolve the event's subject (previous, next or woken task), since the current task at wakeup may be the waker. Use typed scheduler hooks with task/TGID information where supported. Split the blocked segment before wakeup from the runnable segment after it, and include runnable preemption. Derive CPU percent from interval CPU time and monotonic elapsed time. Multiple active threads can exceed 100%.
 - **Export individual evidence selectively.** For slow syscalls or thread lifecycle, emit small, versioned records on a bounded `BPF_MAP_TYPE_RINGBUF`. Filter before reserving, submit or discard every reservation, and count drops. B drains records while preserving the one-second summary deadline and sends detailed events to a separate stream. Keep aggregates available under ring pressure. [Kernel ring buffer semantics](https://docs.kernel.org/bpf/ringbuf.html)
 - **Lower-priority investigations.** For block latency, correlate issue/completion by request identity and account for reissues. Attribute to the target only with a proven origin. For faults, distinguish minor/major only where the hook exposes the classification. Prefer available tracepoints; a kprobe/kretprobe fallback depends on the VM's function signatures and needs a separate validation. RSS is a snapshot. Slow stacks, top-N calls, multi-PID tracking, alerting, plotting, extra workloads and application-latency correlations are optional follow-ups. Gate each on a question the required captures cannot answer.
+
+
+## Engineering, testing and logging rules
+
+- **Environment commands:** Run commands directly inside the Ubuntu 26.04 VM (`bazel build //example:counter //observer:observer`, `bazel build //...`, `bash run.sh ...`). Prefix commands with `wsl` only when invoking them from Windows PowerShell/CMD.
+- **Code quality and test workloads:** Keep `market-data/`, `cpu-intensive/`, and `io-intensive/` untouched. Any separate C test workload added for Milestone 3 must follow `.clang-format` and `utils.h` conventions (`DIE` on fatal syscall failures, `log_msg` for diagnostics on `stderr`).
+- **Stream discipline and cleanup:** Emit metric JSON strictly on `stdout` (flushed every second) and all diagnostics on `stderr`. In eBPF, filter by target TGID first, check every `bpf_map_lookup_elem` result for `NULL` before dereferencing, copy needed values before `bpf_map_delete_elem`, and keep histogram bucket indices bounded (`0`–`4`).
+- **Post-task explanation:** After every implemented task, provide 4–6 bullet points covering what changed, why, the tradeoffs, and how data travels between kernel and user space.
+- **AI_LOG.md format:** Append one English entry per completed and tested feature using the exact structure below:
+
+  ```markdown
+  ### [Feature Name]
+
+  **Problem & Design Thinking:** [Problem, design choice and tradeoff.]
+
+  **How AI Was Used:** [Prompt or role, generated work, and who adjusted or verified it.]
+
+  **Verification:** [Exact commands, results and any checks still pending.]

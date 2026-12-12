@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from live_test import controlled
+from live_test import backing_disk, controlled
 
 
 def compare():
@@ -122,8 +122,69 @@ if os.waitpid(child, 0)[1]: raise RuntimeError("receiver failed")
                                   sends_over_1ms=sum(t >= 1_000_000 for t in sends))))
 
 
+def extended():
+    """Connect first-touch faults, resident pages and transfers in three ticks."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        events = folder / "private.jsonl"
+        file = folder / "data.bin"
+        disk = backing_disk(folder)
+        options = ["-p", "-n", 3, "-I", "-F", "-R", "-d", 3,
+                   "-s", "-a", 20000, "-e", events]
+        if disk:
+            options.extend(["-B", disk])
+        else:
+            print("No block-backed temporary directory, omitting -B", file=sys.stderr)
+        code = f"""
+import mmap
+region = mmap.mmap(-1, 16 * 1024 * 1024, flags=mmap.MAP_PRIVATE)
+region.madvise(mmap.MADV_NOHUGEPAGE)
+for p in range(0, len(region), mmap.PAGESIZE):
+    region[p] = 1
+flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+if {bool(disk)}:
+    flags |= os.O_DIRECT
+fd = os.open({str(file)!r}, flags, 0o600)
+view = memoryview(region)[:4096]
+for i in range(32):
+    if os.pwrite(fd, view, 4096 * i) != 4096:
+        raise RuntimeError("short write")
+os.fsync(fd)
+os.close(fd)
+view.release()
+time.sleep(1.35)
+region.close()
+time.sleep(1.05)
+"""
+        pid, out, _ = controlled(options, code)
+        first, second, last = rows = list(map(json.loads, out.splitlines()))
+        for row in rows:
+            assert row["pid"] == pid and not row["event_drops"]
+            assert row["syscall_count"] == sum(row["syscall_duration_histogram"])
+            assert row["page_faults"] == sum(row["page_fault_duration_histogram_us"])
+            assert row["page_faults"] == row["minor_page_faults"] + row["major_page_faults"]
+            assert sum(row["io_duration_histogram_us"]) == (
+                row["read_operations"] + row["write_operations"])
+            if disk:
+                assert row["block_io_requests"] == sum(row["block_io_latency_histogram_us"])
+                assert row["block_io_device"]["id"] == disk
+        assert first["write_bytes"] >= 32 * 4096
+        assert first["rss_bytes"] > second["rss_bytes"] and last["rss_bytes"] is None
+        # The event file stays private. Publish only validated summary rows.
+        stacks = [e for e in map(json.loads, events.read_text().splitlines())
+                  if e["event"] == "user_stack"]
+        assert any(e["ips"] for e in stacks)
+        print("Stack frame counts", [len(s["ips"]) for s in stacks], file=sys.stderr)
+        sys.stdout.write(out)
+
+
 if __name__ == "__main__":
-    experiments = {"compare": compare, "overhead": overhead, "burst": backpressure}
+    experiments = {
+        "compare": compare,
+        "overhead": overhead,
+        "burst": backpressure,
+        "extended": extended,
+    }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("experiment", choices=experiments)
     experiments[parser.parse_args().experiment]()

@@ -300,17 +300,25 @@ time.sleep(0.04)
     print("Combined modes, grouped FDs", len(fds), "ungrouped", row["io_ungrouped"])
 
 
-def check_disk(folder):
-    for bad in ("8", "-1:2", "8:", "8:48x", "4096:0", "0:1048576"):
-        run("-B", bad, 1, success=False)
+def backing_disk(folder):
+    """Select the whole device for a temporary file, including partitions."""
     dev = folder.stat().st_dev
     disk = f"{os.major(dev)}:{os.minor(dev)}"
     sysdev = Path("/sys/dev/block") / disk
     if not sysdev.exists():
+        return None
+    if (sysdev / "partition").exists():
+        return (sysdev.resolve().parent / "dev").read_text().strip()
+    return disk
+
+
+def check_disk(folder):
+    for bad in ("8", "-1:2", "8:", "8:48x", "4096:0", "0:1048576"):
+        run("-B", bad, 1, success=False)
+    disk = backing_disk(folder)
+    if disk is None:
         print("Disk demo needs a block-backed temporary directory, skipping")
         return
-    if (sysdev / "partition").exists():
-        disk = (sysdev.resolve().parent / "dev").read_text().strip()
     path = folder / "direct.dat"
     _, out, _ = controlled(["-B", disk, "-I", "-d", 2], f"""
 import mmap

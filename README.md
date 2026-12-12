@@ -50,6 +50,19 @@ bazel test //observer:stats_test
 
 Bazelisk reads [`.bazelversion`](.bazelversion) and selects Bazel 9.3.3. [`MODULE.bazel`](MODULE.bazel) pins `rules_cc` 0.2.27 for `ebpf_observer`. The [observer build](observer/BUILD.bazel) generates `vmlinux.h` from the running kernel, compiles the BPF object with Clang and embeds it through a bpftool-generated skeleton. The host program links libbpf. The unit test uses synthetic snapshots and requires no attachment.
 
+## Demonstrate the optional metrics
+
+The [bonus guide](BONUSES.md#assignment-coverage) maps all 22 assignment choices to commands and evidence. The [extended exercise](BONUSES.md#one-demonstration-of-the-extended-metrics) runs a temporary target, handles the WSL2 identity mapping and writes three JSON rows. Use a block-backed temporary directory supporting direct I/O for the disk portion. The [recorded example](experiments/extended.jsonl) can also be inspected offline.
+
+```bash
+sudo apt install -y bpftrace strace
+./bazel-bin/observer/observer -h
+sudo python3 -B observer/experiments.py extended
+sudo python3 -B observer/live_test.py
+```
+
+The live suite exercises optional kernel probes. Loading a selected probe can fail on a kernel that lacks the corresponding BTF or tracepoint. The default observer invocation does not enable fault, RSS or block-device probes.
+
 ## Run one experiment
 
 The runner writes directly to `results/<workload>-<ipc>-<role>.json` and **overwrites that filename**. Use a disposable copy of the committed tree to preserve the evidence. The script is tracked without an executable bit, so invoke it with Bash.

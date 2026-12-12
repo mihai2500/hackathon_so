@@ -1,0 +1,2 @@
+{"pause_ms": 0, "sends": 200, "median_delivery_ms": 0.0322765, "delivery_by_send_ms": {"fast": 0.0322765}, "send_total_ms": 1.530009, "sends_over_1ms": 0}
+{"pause_ms": 1.0, "sends": 200, "median_delivery_ms": 8.3112725, "delivery_by_send_ms": {"fast": 7.532088, "slow": 12.582117}, "send_total_ms": 198.889713, "sends_over_1ms": 21}

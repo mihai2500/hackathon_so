@@ -6,7 +6,7 @@ Start with the **[benchmark report](REPORT.md)**. The I/O socket producers avera
 
 | To explore | Open |
 |---|---|
-| Bonus features and live exercises | [Bonus guide](BONUSES.md) |
+| Bonus features and live exercises | [Bonus guide](BONUSES.md) and [team design notes](BONUS_NOTES.md) |
 | Architecture, JSON fields and worked examples | [Technical guide](DOCUMENTATION.md) |
 | Measurements and caveats | [18 baseline captures](results/), [two separate Bonus #1 runs](results/bonus/) and [figures](figures/) |
 | Offline analysis | [Plotting and validation script](tools/plot_results.py) |
@@ -33,7 +33,7 @@ The course reference is **Ubuntu 26.04 on x86-64**. Use a kernel with readable B
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential clang llvm bpftool libbpf-dev curl python3-venv
+sudo apt install -y build-essential clang llvm bpftool libbpf-dev curl python3-venv bpftrace strace
 mkdir -p "$HOME/.local/bin"
 curl -fL https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64 -o "$HOME/.local/bin/bazel"
 chmod +x "$HOME/.local/bin/bazel"
@@ -65,23 +65,27 @@ The live suite exercises optional kernel probes. Loading a selected probe can fa
 
 ## Run one experiment
 
-The runner writes directly to `results/<workload>-<ipc>-<role>.json` and **overwrites that filename**. Use a disposable copy of the committed tree to preserve the evidence. The script is tracked without an executable bit, so invoke it with Bash.
+Run from the extracted project or a checkout. Use a normal Linux user with the prerequisites above. The executable [runner](run.sh) builds the project with Bazelisk and Clang, runs both roles and prints the new directory on stdout.
 
 ```bash
-trial=$(mktemp -d)
-git archive HEAD | tar -x -C "$trial"
-(
-  cd "$trial" || exit 1
-  sudo -v && bash run.sh io-intensive shm consumer || exit 1
-  head -n 2 results/io-intensive-shm-consumer.json
-)
+trial=$(./run.sh io-intensive shm consumer) && head -n 2 "$trial/io-intensive-shm-consumer.json"
 ```
 
-Choose `market-data`, `cpu-intensive` or `io-intensive`, then `shm`, `unix` or `net`, then `consumer` (default) or `producer`. Run serially. Each invocation starts both processes, gives the producer a 0.5 s head start and observes only the selected role. The runner waits another 1.5 s after both finish. Inspect stderr and the JSON, since the runner can print a sample count after a child fails.
+Choose `market-data`, `cpu-intensive` or `io-intensive`, then `shm`, `unix` or `net`, then `consumer` (default) or `producer`. Run serially because the supplied programs share IPC names and ports. Each invocation gets a fresh directory under `runs/`. The [submitted evidence](results/README.md) stays in `results/`. A failed capture may leave a `.partial` file. The temporary workload log is discarded.
 
-For an already running process, replace `1234` with its kernel thread group ID (TGID) and run `sudo ./bazel-bin/observer/observer 1234`. Stop with Ctrl-C. JSON goes to stdout and diagnostics to stderr.
+The [supervisor](tools/capture.py) uses sudo on Linux or the current WSL distribution’s root account through `wsl.exe` when available. It starts the workloads as the invoking user. A temporary bpftrace probe sees a harmless signal-zero check from the selected child and returns the kernel thread group ID (TGID). This matters on WSL2 where a shell PID can identify a different process to eBPF. The supervisor waits for the observer to attach before releasing the producer, then releases the consumer 0.5 seconds later. Each pair has a 180-second timeout. After both exit, another 1.5 seconds allows the last interval to appear.
 
-**WSL2 caveat.** The submitted captures came from Ubuntu 24.04 under WSL2. A shell PID can differ from the kernel TGID that the BPF filter compares. The runner passes the shell PID. A successful attach message confirms that the hooks are active, but the wrong ID can produce zeros or match another process. Check the identity and look for activity from a known busy target. A short job can also finish before attachment. The submitted runs used an external bpftrace probe to identify kernel TGIDs at exec and held the selected role until attachment. That setup is outside the stock runner. See [capture limits](REPORT.md#capture-quality-and-limits) before comparing a fresh run.
+The original report used an external launcher at exec. The new window includes the launch gate and exec, so a read already in progress at attachment can produce an unmatched exit. Short jobs can have more startup calls than workload calls. See [capture limits](REPORT.md#capture-quality-and-limits). To observe an existing target directly, run `sudo ./bazel-bin/observer/observer 1234` with its kernel TGID and stop with Ctrl-C.
+
+### Regenerate the full dataset
+
+Install Matplotlib as above. The extended experiment needs a block-backed temporary directory with direct I/O support and compatible kernel tracing hooks. Allow several minutes.
+
+```bash
+./run.sh --all
+```
+
+This runs 18 workload pairs, two extra I/O SHM pairs, five diagnostic experiments, the plot audit and a separate thread-scaling example. It uses the plotting environment above or falls back to Python 3. Set `PLOT_PYTHON` to an absolute interpreter path for another environment. Each new directory is independent. See the [artifact index](results/README.md) for the distinction between the report data and the repeat.
 
 ## From a syscall to a JSON row
 

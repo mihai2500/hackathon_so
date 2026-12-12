@@ -1,0 +1,23 @@
+results/market-data-shm-producer.json: 44 calls / 2 samples, idle rows [2], irregular steps (row, seconds) []
+results/market-data-shm-consumer.json: 39 calls / 1 samples, idle rows [], irregular steps (row, seconds) []
+results/market-data-unix-producer.json: 148 calls / 2 samples, idle rows [2], irregular steps (row, seconds) []
+results/market-data-unix-consumer.json: 138 calls / 1 samples, idle rows [], irregular steps (row, seconds) []
+results/market-data-net-producer.json: 147 calls / 2 samples, idle rows [2], irregular steps (row, seconds) []
+results/market-data-net-consumer.json: 138 calls / 1 samples, idle rows [], irregular steps (row, seconds) []
+results/cpu-intensive-shm-producer.json: 39 calls / 25 samples, idle rows [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25], irregular steps (row, seconds) [(16, 2)]
+results/cpu-intensive-shm-consumer.json: 40 calls / 25 samples, idle rows [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25], irregular steps (row, seconds) []
+results/cpu-intensive-unix-producer.json: 53 calls / 7 samples, idle rows [2, 4, 5, 6, 7], irregular steps (row, seconds) []
+results/cpu-intensive-unix-consumer.json: 47 calls / 6 samples, idle rows [2, 4, 6], irregular steps (row, seconds) []
+results/cpu-intensive-net-producer.json: 10,042 calls / 5 samples, idle rows [5], irregular steps (row, seconds) []
+results/cpu-intensive-net-consumer.json: 10,038 calls / 4 samples, idle rows [4], irregular steps (row, seconds) []
+results/io-intensive-shm-producer.json: 19,973 calls / 14 samples, idle rows [], irregular steps (row, seconds) []
+results/io-intensive-shm-consumer.json: 30,070 calls / 16 samples, idle rows [16], irregular steps (row, seconds) [(7, 3)]
+results/io-intensive-unix-producer.json: 10,136 calls / 15 samples, idle rows [15], irregular steps (row, seconds) []
+results/io-intensive-unix-consumer.json: 30,106 calls / 15 samples, idle rows [], irregular steps (row, seconds) [(4, 2)]
+results/io-intensive-net-producer.json: 10,135 calls / 15 samples, idle rows [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], irregular steps (row, seconds) []
+results/io-intensive-net-consumer.json: 30,108 calls / 14 samples, idle rows [], irregular steps (row, seconds) []
+results/bonus/io-intensive-shm-producer.json: 19,983 calls / 16 samples, idle rows [16], irregular steps (row, seconds) [(4, 2)]
+  Leaders in active samples: {'futex': 15}
+results/bonus/io-intensive-shm-consumer.json: 30,051 calls / 15 samples, idle rows [15], irregular steps (row, seconds) []
+  Leaders in active samples: {'fsync': 14}
+Baseline: 170 rows {'syscall_count': 151441, 'syscall_errors': 45, 'unmatched_exits': 0, 'start_failures': 0}

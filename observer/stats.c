@@ -1,5 +1,4 @@
 #include <stdio.h>
-#include <string.h>
 #include <sys/syscall.h>
 
 #include "stats.h"
@@ -32,13 +31,21 @@ static const char *syscall_name(__u32 id)
 	return id < SYSCALL_NR_LIMIT && names[id] ? names[id] : "unknown";
 }
 
-struct syscall_stats stats_sum(const struct syscall_stats *values, int num_cpus)
+struct syscall_stats stats_sum(const struct syscall_stats *values,
+			       int num_cpus, __s64 now_ns)
 {
 	struct syscall_stats total = {0};
 
 	for (int cpu = 0; cpu < num_cpus; cpu++) {
 		const struct syscall_stats *s = &values[cpu];
 
+		__s64 balance = s->scheduler.balance_ns;
+
+		/* Resolve a running slice only in the snapshot. */
+		if (balance < 0)
+			balance += now_ns;
+		total.scheduler.balance_ns += balance;
+		total.scheduler.switches += s->scheduler.switches;
 		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 			total.duration_hist[b] += s->duration_hist[b];
 		total.errors += s->errors;
@@ -49,9 +56,12 @@ struct syscall_stats stats_sum(const struct syscall_stats *values, int num_cpus)
 }
 
 struct syscall_interval stats_delta(const struct syscall_stats *current,
-				    const struct syscall_stats *previous)
+				    const struct syscall_stats *previous,
+				    __u64 elapsed_ns)
 {
 	struct syscall_interval delta = {0};
+	__s64 cpu_ns = current->scheduler.balance_ns;
+	__s64 prev_ns = previous->scheduler.balance_ns;
 
 	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++) {
 		delta.stats.duration_hist[b] =
@@ -63,6 +73,16 @@ struct syscall_interval stats_delta(const struct syscall_stats *current,
 		current->unmatched_exits - previous->unmatched_exits;
 	delta.stats.start_failures =
 		current->start_failures - previous->start_failures;
+	/* A slice can close between copying its CPU slot and reading the
+	 * clock. Keep the last published total until the kernel catches up.
+	 */
+	if (cpu_ns < prev_ns)
+		cpu_ns = prev_ns;
+	delta.stats.scheduler.balance_ns = cpu_ns;
+	delta.stats.scheduler.switches =
+		current->scheduler.switches - previous->scheduler.switches;
+	if (elapsed_ns)
+		delta.cpu_percent = 100.0 * (cpu_ns - prev_ns) / elapsed_ns;
 	return delta;
 }
 
@@ -142,8 +162,12 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		if (len < 0 || (size_t)len >= size)
 			return -1;
 	}
-	if (size - len < sizeof("]}\n"))
-		return -1;
-	memcpy(buf + len, "]}\n", sizeof("]}\n"));
-	return 0;
+	buf += len;
+	size -= len;
+	len = snprintf(buf, size,
+		       "],\"cpu_time_ms\":%.6f,\"cpu_percent\":%.6f,"
+		       "\"context_switches\":%llu}\n",
+		       s->scheduler.balance_ns / 1000000.0, delta->cpu_percent,
+		       s->scheduler.switches);
+	return len < 0 || (size_t)len >= size ? -1 : 0;
 }

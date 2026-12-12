@@ -76,21 +76,29 @@ def backpressure():
     for pause in (0, 0.001):
         with tempfile.TemporaryDirectory() as tmp:
             events = Path(tmp) / "events.json"
+            delivery = Path(tmp) / "delivery.json"
             code = f"""
-import socket
+import socket, struct, json
 tx, rx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
 tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
 child = os.fork()
 if not child:
     tx.close()
+    samples = []
     for seq in range(200):
-        assert rx.recv(128) == seq.to_bytes(128, "big")
+        packet = rx.recv(128)
+        received = time.monotonic_ns()
+        index, sent = struct.unpack("!QQ112x", packet)
+        if index != seq: raise RuntimeError("packet out of order")
+        samples.append(received - sent)
         if {pause}: time.sleep({pause})
+    with open({str(delivery)!r}, "x") as f: json.dump(samples, f)
     os._exit(0)
 rx.close()
 for seq in range(200):
-    assert tx.send(seq.to_bytes(128, "big")) == 128
-assert os.waitpid(child, 0)[1] == 0
+    packet = struct.pack("!QQ112x", seq, time.monotonic_ns())
+    if tx.send(packet) != 128: raise RuntimeError("short send")
+if os.waitpid(child, 0)[1]: raise RuntimeError("receiver failed")
 """
             _, out, _ = controlled(["-e", events, "-d", 1], code)
             row = json.loads(out)
@@ -98,8 +106,18 @@ assert os.waitpid(child, 0)[1] == 0
             # x86-64 send on a connected datagram socket uses sendto.
             sends = [e["duration_ns"] for e in map(json.loads, events.read_text().splitlines())
                      if e["event"] == "syscall" and e["id"] == 44]
-            assert len(sends) == 200, len(sends)
+            latencies = json.loads(delivery.read_text())
+            assert len(sends) == len(latencies) == 200 and min(latencies) >= 0
+            # One send per ordered sequence number. Compare delivery times
+            # for individual messages grouped by the matching kernel duration.
+            groups = {}
+            for duration, latency in zip(sends, latencies):
+                key = "slow" if duration >= 1_000_000 else "fast"
+                groups.setdefault(key, []).append(latency)
+            medians = {k: statistics.median(v) / 1e6 for k, v in groups.items()}
             print(json.dumps(dict(pause_ms=pause * 1000, sends=len(sends),
+                                  median_delivery_ms=statistics.median(latencies) / 1e6,
+                                  delivery_by_send_ms=medians,
                                   send_total_ms=sum(sends) / 1e6,
                                   sends_over_1ms=sum(t >= 1_000_000 for t in sends))))
 

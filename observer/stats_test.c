@@ -38,6 +38,16 @@ int main(void)
 	char line[512];
 	char expected[512];
 
+	struct scheduler_stats cpu = {0};
+
+	scheduler_switch(&cpu, 1, 0, 150, 100);
+	CHECK(cpu.balance_ns == 50 && cpu.switches == 1);
+	scheduler_switch(&cpu, 0, 1, 200, 100);
+	scheduler_switch(&cpu, 1, 1, 250, 100);
+	CHECK(cpu.balance_ns == -150 && cpu.switches == 2);
+	scheduler_switch(&cpu, 1, 0, 300, 100);
+	CHECK(cpu.balance_ns == 150 && cpu.switches == 3);
+
 	CHECK(total.errors == 5);
 	CHECK(total.unmatched_exits == 11);
 	CHECK(total.start_failures == 13);

@@ -1,5 +1,7 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
+#include <bpf/bpf_tracing.h>
 #include "observer.h"
 
 #define NSEC_PER_USEC 1000ULL
@@ -8,6 +10,7 @@
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
 const volatile __u32 target_tgid;
+volatile __u64 observation_start_ns;
 
 /* Syscall entry state per thread */
 struct {
@@ -167,5 +170,30 @@ int on_thread_exit(void *ctx)
 	(void)ctx;
 	if (is_target(pid_tgid))
 		bpf_map_delete_elem(&syscall_start, &pid_tgid);
+	return 0;
+}
+
+SEC("tp_btf/sched_switch")
+int BPF_PROG(on_sched_switch, bool preempt, struct task_struct *prev,
+	     struct task_struct *next, unsigned int prev_state)
+{
+	__u64 start = observation_start_ns;
+	struct syscall_stats *cpu;
+	bool outgoing, incoming;
+
+	(void)ctx;
+	(void)preempt;
+	(void)prev_state;
+	if (!start)
+		return 0;
+	outgoing = BPF_CORE_READ(prev, tgid) == target_tgid;
+	incoming = BPF_CORE_READ(next, tgid) == target_tgid;
+	if (!outgoing && !incoming)
+		return 0;
+
+	cpu = this_cpu_stats();
+	if (cpu)
+		scheduler_switch(&cpu->scheduler, outgoing, incoming,
+				 bpf_ktime_get_ns(), start);
 	return 0;
 }

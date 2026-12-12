@@ -97,3 +97,75 @@ The live harness translated WSL PID `30090` to kernel TGID `30555` for the exist
 **How AI Was Used:** Teammate B requested the matrix and analysis. Codex ran the unchanged runner in isolated copies of `15065f9` and `a862707` (bonus), checked stderr and the raw data against workload sources, and wrote the report. The temporary WSL launcher used `wsl.exe -u root` for the observer. No observer or workload edits were needed.
 
 **Verification:** On Ubuntu 24.04 WSL2, `bazel version` selected 9.3.3 and `test -r /sys/kernel/btf/vmlinux` passed. Both revisions passed `bazel build //example:counter //observer:observer` and `bazel build //...` with Clang 18 and benchmark flags `-O3 -march=native`. With `M=/tmp/mdbench.bxwtxU`, the temporary commands `bash "$M/runone" core market-data unix producer` and `bash "$M/matrix"` ran all combinations serially via `BASH_ENV="$M/privilege.sh" bash run.sh "$w" "$ipc" "$r"`. An initial launcher failure produced no samples and was isolated before retrying. `bash "$M/runone" bonus1 io-intensive shm producer` and `bash "$M/runone" bonus1 io-intensive shm consumer` collected the repeats. `python3 "$M/audit.py" results`, `python3 "$M/verify.py" results`, `python3 "$M/bonus_audit.py" results/bonus` and `git diff --check` passed. All 170 baseline and 31 bonus rows balanced. Three baseline files had timestamp gaps. Course VM replication remains pending.
+
+### Milestone 3, Bonus #2 — Scheduler accounting and live demonstration
+
+**Problem & Design Thinking:** A syscall can block, and a compute loop can consume multiple CPUs without completing a syscall. The typed scheduler hook checks both tasks' TGIDs and updates the existing per-CPU array. A signed balance combines closed time and the negative timestamp of an open slice in one aligned word. Reading an open slice adds the sample timestamp in user space only. The first unmatched switch-out credits time from observation start, so an initially running thread can appear late. CPU snapshots are approximate across CPUs. A monotonic floor protects the published total against read skew. The loader differences cumulative nanoseconds and switch-outs, retaining cumulative milliseconds in JSON. Signal shutdown omits the incomplete last interval. See [the design and limits](PLAN.md#milestone-3--selected-bonus-features).
+
+**How AI Was Used:** Teammate A specified the definitions, integration constraints, tests and presentation goals. Codex implemented the C and BPF changes, added arithmetic tests and a separate Python live demonstration, executed the checks and prepared the handoff. The work started at fetched main `b9729f6`. Mihai's figures, benchmark trees, captures, root README and report were left alone.
+
+**Verification:** Ran from the repository root on Ubuntu WSL2, kernel `6.6.87.2-microsoft-standard-WSL2`. The system Bazel lacked version data, so the ordinary-user build used staged Bazelisk and libbpf headers. The following reproduces the local configuration and checks. The host flags apply to C builds. The BPF genrule keeps Clang's BPF target without sanitizers.
+
+```bash
+git fetch origin
+test -r /sys/kernel/btf/vmlinux
+bpftool btf dump file /sys/kernel/btf/vmlinux format c | grep btf_trace_sched_switch
+PATH=/tmp:$PATH bazel version
+source /tmp/bonus2-env
+bazel build //example:counter //observer:observer
+bazel build //...
+bazel test //...
+git diff --check
+git diff --exit-code b9729f6 -- results market-data cpu-intensive io-intensive run.sh README.md REPORT.md
+taskset -pc $$
+cat /sys/fs/cgroup/init.scope/cpu.max
+wsl.exe -u root -- timeout 40s python3 observer/scheduler_demo.py >/tmp/b2.jsonl 2>/tmp/b2.err
+```
+
+The temporary shell setup invoked `/tmp/bazel --bazelrc=/tmp/bonus2.bazelrc` as `bazel`. Its build options were
+
+```text
+build --copt=-Wall
+build --copt=-Wextra
+build --copt=-Werror
+build --copt=-g
+build --copt=-fsanitize=address,undefined
+build --linkopt=-fsanitize=address,undefined
+build --spawn_strategy=local
+build --strip=never
+build --action_env=CPATH=/tmp/obsverify/root/usr/include
+build --linkopt=-L/tmp/obsverify/root/usr/lib/x86_64-linux-gnu
+build --repo_env=BAZEL_CXXOPTS=-isystem/tmp/obsverify/root/usr/include
+build --repo_env=BAZEL_CONLYOPTS=-isystem/tmp/obsverify/root/usr/include
+build --repo_env=CPATH=/tmp/obsverify/root/usr/include
+```
+
+- **Compilation** — Bazel 9.3.3 built both affected targets and all 33 workspace targets. An initial JSON string escaping error was corrected. Final builds had no compiler warnings or sanitizer findings. The single test passed, including sub-millisecond arithmetic, idle and parallel slices, initial switch-out, direct handoff, repeated open-slice samples, closing across a boundary, snapshot skew and JSON compatibility. Both Git checks passed.
+- **Verifier and attachment** — BTF showed a private pointer followed by `bool`, two `task_struct *` arguments and `unsigned int`. The privileged observer loaded and attached all programs for all three targets. Running `./bazel-bin/observer/observer 12345 >/tmp/b2plain` unprivileged failed at load with EPERM before attachment. A missing scheduler hook prevents this skeleton from emitting any metrics, including syscall metrics.
+- **Runtime** — Five complete samples per target passed JSON, histogram, cumulative time, switch nonnegativity and raw interval arithmetic checks. SIGINT stopped the single worker's observer and SIGTERM stopped the other two cleanly. The independent bpftrace probe matched a child's self-directed `kill(local_pid, 0)` and returned the kernel TGID. The busy threads ran PBKDF2 on CPUs 0 and 1 within one process for the parallel case. Affinity allowed CPUs 0–15 and the WSL init scope reported `max 100000`. Pinning does not reserve a CPU. Host scheduling and interrupt time can affect the measurements.
+
+| Target | Local PID → kernel TGID | CPU % range | Switch-outs per sample |
+| --- | --- | --- | --- |
+| Sleeping | 90212 → 90727 | 0 | 0 |
+| CPU 0 | 90261 → 90776 | 99.825533–99.990929 | 5–85 |
+| CPUs 0 and 1 | 90313 → 90828 | 199.200131–199.988693 | 6–183 |
+
+All 15 rows had zero completed syscalls. The third parallel interval increased CPU time from 4046.256607 to 6038.286907 ms. The raw diagnostics gave 1,992,030,300 CPU ns over 1,000,014,555 wall ns, or 199.200131% with 183 switch-outs.
+
+```json
+{"timestamp":1797070363,"pid":90828,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"top_syscalls":[],"cpu_time_ms":6038.286907,"cpu_percent":199.200131,"context_switches":183}
+```
+
+**Failure checks.** A local trace identified BPF calls 52 and 54 as scheduler attachment and the stats lookup respectively. These ordinals are specific to this build. LeakSanitizer reported its ptrace limitation on the discovery run, so only the injected strace runs disabled leak detection.
+
+```bash
+wsl.exe -u root -- timeout -s INT 1.6 strace -e bpf -o /tmp/b2trace ./bazel-bin/observer/observer 12345
+grep '^bpf(' /tmp/b2trace | cut -c1-65 | nl | tail -12
+for i in 52 54; do
+    wsl.exe -u root -- env ASAN_OPTIONS=detect_leaks=0 timeout 4s strace -e bpf -e inject=bpf:error=EIO:when=$i -o /tmp/b2trace$i ./bazel-bin/observer/observer 12345 >/tmp/b2out$i
+    echo status=$?
+    wc -c /tmp/b2out$i
+done
+```
+
+Both injected errors exited 1 with empty stdout. Stderr identified attachment of `on_sched_switch` for call 52 and reading syscall and scheduler stats for call 54. The Ubuntu 26.04 course VM was unavailable. Repeat the build and live demonstration there to confirm its BTF signature, verifier and scheduling behavior. A separate migration check used `wsl.exe -u root -- timeout 12s python3 /tmp/b2migrate.py`. The temporary wrapper reused the demo target and identity probe, then changed the single worker’s affinity with `os.sched_setaffinity` after each row. Local PID 90899 mapped to TGID 91414. Across CPUs 0 → 1 → 0 utilization was 99.831754%, 99.994259% and 99.756570%. Cumulative milliseconds rose from 1013.583325 to 2025.545993 to 3019.170121.

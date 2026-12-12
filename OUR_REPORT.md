@@ -86,7 +86,7 @@ The assignment gives 22 optional choices. Some add metrics to the observer; othe
 7. **File, socket, and pipe I/O.** With `-I`, syscall entry saves the descriptor and syscall type; exit uses the return value for byte counts and updates per-CPU totals. We group up to 64 descriptors; extra activity remains in process totals but is ungrouped. The added map work applies to selected I/O calls. **Code:** [`record_io`](./observer/observer.bpf.c#L331), [`read_descriptors`](./observer/main.c#L215), and [`io_update`](./observer/stats.c#L59). **Test:** [`live_test.py`](./observer/live_test.py#L250).
 8. **Block I/O latency.** With `-B`, block issue and completion probes time requests for a selected device. Maps correlate request pointers and cautiously attribute single-bio requests to the target. This is opt-in and uses extra maps; merged requests and unrelated device traffic limit attribution. **Code:** [`on_bio_queue`](./observer/observer.bpf.c#L587), [`on_issue`](./observer/observer.bpf.c#L613), [`on_requeue`](./observer/observer.bpf.c#L642), and [`on_complete`](./observer/observer.bpf.c#L657). **Test:** [`live_test.py`](./observer/live_test.py#L315).
 9. **Thread lifecycle.** Fork and exit events become `thread_start` and `thread_exit` records in the event stream. This only produces records when event streaming is enabled. The records use ring-buffer space, so drops must be checked. **Code:** [`on_thread_start`](./observer/observer.bpf.c#L469), [`on_thread_exit`](./observer/observer.bpf.c#L480), and [`write_event`](./observer/main.c#L101).
-10. **Per-syscall breakdown.** The observer keeps counts, total time, maximum time, and errors by syscall ID in alternating per-CPU maps. The top five are shown in summaries; `-p` adds the full tracked list. The extra map update happens on each completed syscall, and IDs outside the fixed table are not included in that breakdown. **Code:** [`record_syscall`](./observer/observer.bpf.c#L250), [`read_syscall_top`](./observer/main.c#L164), and [`stats_top_add`](./observer/stats.c#L235).
+10. **Per-syscall breakdown.** The observer keeps counts, total time, maximum time, and errors by syscall ID in alternating per-CPU maps. The top five are shown in summaries; `-p` adds the full tracked list. The extra map lookup happens on each completed syscall, and IDs outside the fixed table are not included in that breakdown. **Code:** [`record_syscall`](./observer/observer.bpf.c#L250), [`read_syscall_top`](./observer/main.c#L164), and [`stats_top_add`](./observer/stats.c#L235).
 11. **Slowest individual calls.** With `-n`, completed syscalls are streamed and user space keeps the requested top 1–16 calls per sample. This is useful for finding spikes that an average hides, but it adds an event for each completion and can fill the ring. **Code:** [`emit_event`](./observer/observer.bpf.c#L282), [`write_event`](./observer/main.c#L101), and [`slow_add`](./observer/stats.c#L217). **Test:** [`live_test.py`](./observer/live_test.py#L347).
 12. **User-space stacks.** With `-s`, `-a`, and `-e`, the kernel captures up to 16 user instruction addresses for calls above the threshold. Stack capture is more work than a counter update, so it is limited to slow calls; the addresses need symbols to identify source functions. **Code:** [`emit_stack`](./observer/observer.bpf.c#L389) and [`write_stack`](./observer/main.c#L81). **Test:** [`live_test.py`](./observer/live_test.py#L229).
 13. **Multiple processes.** One invocation can observe up to eight distinct TGIDs. Each gets its own BPF skeleton, maps, and previous sample, which keeps the counts separate. Memory use grows with the number of targets, and samples are read one target at a time. **Code:** [`MAX_TARGETS` and `struct target`](./observer/main.c#L190), plus the target setup in [`attach_target`](./observer/main.c#L239).
@@ -105,6 +105,8 @@ The assignment gives 22 optional choices. Some add metrics to the observer; othe
 
 ## How we used AI
 
+### Concepts we learned
+
 We used AI to work through the concepts and design before implementing features. Along the way, we learned:
 
 - how eBPF tracepoints observe events inside the kernel;
@@ -114,12 +116,14 @@ We used AI to work through the concepts and design before implementing features.
 - how scheduler events distinguish CPU time from time spent waiting;
 - what ring-buffer drops, approximate RSS, and conservative I/O attribution mean for the results.
 
+### Help during implementation
+
 AI also suggested and drafted some code and helped us debug. We reviewed and tested changes instead of assuming they were correct. The goal was to understand what the code does, not just get it to compile.
 
 ### AI use for the bonus work
 
 For the bonus work, we used AI to explain each requirement and suggest a step-by-step solution: which kernel event or user-space logic could measure it, what state to keep, how to calculate the result, and how to test it. We used those explanations to guide implementation, then reviewed the code and evidence rather than accepting suggestions automatically.
 
-### Extra usages
+### Extra usages of AI
 
-We used ai for advance debugging, repetead testing for simplyfying the work flow. In addition we used AI to format this markdown file and also document intermediary steps during the coding session in markdown format
+We used AI for advanced debugging, repeated testing, and simplifying the workflow. In addition, we used AI to format this Markdown file, document intermediate steps during the coding sessions in Markdown, and help us construct the Python scripts.

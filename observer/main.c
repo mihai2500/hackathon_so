@@ -39,6 +39,8 @@ static int parse_positive(const char *str, int *value)
 	return 0;
 }
 
+static int alert_us;
+
 static int write_event(void *ctx, void *data, size_t size)
 {
 	const struct trace_event_record *event = data;
@@ -46,6 +48,20 @@ static int write_event(void *ctx, void *data, size_t size)
 
 	if (size != sizeof(*event))
 		return -EINVAL;
+	if (event->kind == EVENT_SYSCALL && alert_us &&
+	    event->duration_ns >= (__u64)alert_us * 1000) {
+		char delay[32] = "unknown";
+
+		if (event->run_delay_ns != ~0ULL)
+			snprintf(delay, sizeof(delay), "%llu", event->run_delay_ns);
+		if (fprintf(stderr, "slow syscall=%s id=%u tid=%u duration_us=%llu "
+				    "run_delay_ns=%s\n",
+			    syscall_name(event->nr), event->nr, event->tid,
+			    event->duration_ns / 1000, delay) < 0)
+			return -EIO;
+	}
+	if (!file)
+		return 0;
 	if (event->kind != EVENT_SYSCALL) {
 		const char *kind = event->kind == EVENT_THREAD_START ?
 					   "thread_start" : "thread_exit";
@@ -129,8 +145,12 @@ int main(int argc, char **argv)
 	FILE *events = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "i:d:o:l:e:qvh")) != -1) {
+	while ((opt = getopt(argc, argv, "i:d:o:l:e:a:qvh")) != -1) {
 		switch (opt) {
+		case 'a':
+			if (parse_positive(optarg, &alert_us))
+				goto usage;
+			break;
 		case 'e':
 			event_path = optarg;
 			break;
@@ -210,6 +230,7 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	skel->rodata->target_tgid = pid;
+	skel->rodata->threshold_ns = (__u64)alert_us * 1000;
 	skel->rodata->stream_events = event_path != NULL;
 
 	err = observer_bpf__load(skel);
@@ -224,6 +245,8 @@ int main(int argc, char **argv)
 			perror(event_path);
 			goto out;
 		}
+	}
+	if (events || alert_us) {
 		ring = ring_buffer__new(bpf_map__fd(skel->maps.events),
 					write_event, events, NULL);
 		if (!ring) {
@@ -306,7 +329,7 @@ int main(int argc, char **argv)
 				strerror(-err));
 			goto out;
 		}
-		if (ring && (ring_buffer__consume(ring) < 0 || fflush(events))) {
+		if (ring && (ring_buffer__consume(ring) < 0 || (events && fflush(events)))) {
 			fprintf(stderr, "Failed to write event stream\n");
 			goto out;
 		}
@@ -339,7 +362,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID\n"
+	fprintf(stderr, "Usage: %s [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;
 }

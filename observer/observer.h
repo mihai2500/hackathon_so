@@ -15,6 +15,7 @@ enum event_kind {
 struct trace_event_record {
 	__u32 kind;
 	__u32 tgid;
+	__u64 run_delay_ns;
 	__u64 time_ns;
 	__u64 duration_ns;
 	__u32 tid;
@@ -22,6 +23,7 @@ struct trace_event_record {
 };
 
 struct syscall_start_record {
+	__u64 run_delay_ns;
 	__u64 start_ns;
 	__u32 syscall_nr;
 	__u32 reserved;

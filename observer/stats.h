@@ -27,6 +27,7 @@ struct syscall_interval {
 	struct syscall_top top;
 };
 
+const char *syscall_name(__u32 id);
 struct syscall_stats stats_sum(const struct syscall_stats *values,
 			       int num_cpus, __s64 now_ns);
 struct syscall_interval stats_delta(const struct syscall_stats *current,

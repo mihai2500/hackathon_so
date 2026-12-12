@@ -3,7 +3,7 @@
 
 #include "stats.h"
 
-static const char *syscall_name(__u32 id)
+const char *syscall_name(__u32 id)
 {
 #define SYSCALL_NAME(name) [SYS_##name] = #name
 	static const char *const names[SYSCALL_NR_LIMIT] = {

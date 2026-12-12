@@ -12,6 +12,25 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 const volatile __u32 target_tgid;
 volatile __u64 observation_start_ns;
 const volatile __u32 stream_events;
+const volatile __u64 threshold_ns;
+
+/* A CO-RE flavor keeps scheduler accounting optional on other kernels. */
+struct task_struct___delay {
+	struct {
+		__u64 run_delay;
+	} sched_info;
+} __attribute__((preserve_access_index));
+
+static __always_inline __u64 run_delay(void)
+{
+	struct task_struct___delay *task = (void *)bpf_get_current_task();
+	__u64 ns;
+
+	if (!bpf_core_field_exists(task->sched_info.run_delay) ||
+	    BPF_CORE_READ_INTO(&ns, task, sched_info.run_delay))
+		return ~0ULL;
+	return ns;
+}
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -108,11 +127,12 @@ static __always_inline void record_syscall(__u32 nr, __u64 duration_ns,
 }
 
 static __always_inline void emit_event(__u32 kind, __u32 tid, __u32 nr,
-				       __u64 time_ns, __u64 duration_ns)
+				       __u64 time_ns, __u64 duration_ns,
+				       __u64 delay)
 {
 	struct trace_event_record *event;
 
-	if (!stream_events)
+	if (!stream_events && kind != EVENT_SYSCALL)
 		return;
 	event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
 	if (!event) {
@@ -122,6 +142,7 @@ static __always_inline void emit_event(__u32 kind, __u32 tid, __u32 nr,
 			cpu->event_drops++;
 		return;
 	}
+	event->run_delay_ns = delay;
 	event->tgid = target_tgid;
 	event->kind = kind;
 	event->tid = tid;
@@ -143,6 +164,8 @@ int on_sys_enter(struct trace_event_raw_sys_enter *ctx)
 		return 0;
 
 	start.start_ns = bpf_ktime_get_ns();
+	if (threshold_ns)
+		start.run_delay_ns = run_delay();
 	nr = ctx->id;
 	if (nr >= 0 && nr < SYSCALL_NR_LIMIT)
 		start.syscall_nr = nr;
@@ -181,8 +204,18 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	duration_ns = end_ns - start.start_ns;
 	failed = ctx->ret < 0;
 	record_syscall(start.syscall_nr, duration_ns, failed);
-	emit_event(EVENT_SYSCALL, (__u32)pid_tgid, start.syscall_nr, end_ns,
-		   duration_ns);
+	if (stream_events || (threshold_ns && duration_ns >= threshold_ns)) {
+		__u64 delay = ~0ULL;
+
+		if (threshold_ns && duration_ns >= threshold_ns) {
+			__u64 end_delay = run_delay();
+
+			if (end_delay != ~0ULL && end_delay >= start.run_delay_ns)
+				delay = end_delay - start.run_delay_ns;
+		}
+		emit_event(EVENT_SYSCALL, (__u32)pid_tgid, start.syscall_nr,
+			   end_ns, duration_ns, delay);
+	}
 	if (!cpu_stats)
 		return 0;
 
@@ -201,7 +234,7 @@ int BPF_PROG(on_thread_start, struct task_struct *parent, struct task_struct *ch
 	(void)parent;
 	if (stream_events && BPF_CORE_READ(child, tgid) == target_tgid)
 		emit_event(EVENT_THREAD_START, BPF_CORE_READ(child, pid), 0,
-			   bpf_ktime_get_ns(), 0);
+			   bpf_ktime_get_ns(), 0, 0);
 	return 0;
 }
 
@@ -214,7 +247,7 @@ int on_thread_exit(void *ctx)
 	if (is_target(pid_tgid)) {
 		bpf_map_delete_elem(&syscall_start, &pid_tgid);
 		emit_event(EVENT_THREAD_EXIT, (__u32)pid_tgid, 0,
-			   bpf_ktime_get_ns(), 0);
+			   bpf_ktime_get_ns(), 0, 0);
 	}
 	return 0;
 }

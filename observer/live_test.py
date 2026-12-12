@@ -121,6 +121,17 @@ os.waitpid(child, 0)
     print("Thread start and exit paired, fork excluded")
 
 
+def check_alert():
+    _, out, err = controlled(["-a", 20000, "-d", 1],
+                             "os.getpid()\ntime.sleep(0.06)")
+    alerts = [line for line in err.splitlines() if line.startswith("slow ")]
+    assert any("nanosleep" in line and "run_delay_ns=" in line for line in alerts), err
+    assert all(int(line.split("duration_us=")[1].split()[0]) >= 20000
+               for line in alerts)
+    assert json.loads(out)["event_drops"] == 0
+    print(alerts[0])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -128,3 +139,4 @@ if __name__ == "__main__":
         check_migrations()
         check_events(Path(tmp))
         check_threads(Path(tmp))
+        check_alert()

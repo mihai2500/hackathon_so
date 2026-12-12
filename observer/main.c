@@ -54,9 +54,9 @@ static int write_event(void *ctx, void *data, size_t size)
 
 		if (event->run_delay_ns != ~0ULL)
 			snprintf(delay, sizeof(delay), "%llu", event->run_delay_ns);
-		if (fprintf(stderr, "slow syscall=%s id=%u tid=%u duration_us=%llu "
+		if (fprintf(stderr, "slow syscall=%s id=%u pid=%u tid=%u duration_us=%llu "
 				    "run_delay_ns=%s\n",
-			    syscall_name(event->nr), event->nr, event->tid,
+			    syscall_name(event->nr), event->nr, event->tgid, event->tid,
 			    event->duration_ns / 1000, delay) < 0)
 			return -EIO;
 	}
@@ -71,9 +71,9 @@ static int write_event(void *ctx, void *data, size_t size)
 			       kind, event->tgid, event->tid, event->time_ns) < 0 ?
 			       -EIO : 0;
 	}
-	if (fprintf(file, "{\"event\":\"syscall\",\"tid\":%u,\"time_ns\":%llu,"
+	if (fprintf(file, "{\"event\":\"syscall\",\"pid\":%u,\"tid\":%u,\"time_ns\":%llu,"
 			  "\"id\":%u,\"duration_ns\":%llu}\n",
-		    event->tid, event->time_ns, event->nr, event->duration_ns) < 0)
+		    event->tgid, event->tid, event->time_ns, event->nr, event->duration_ns) < 0)
 		return -EIO;
 	return 0;
 }
@@ -120,28 +120,145 @@ static int read_syscall_top(const struct bpf_map *completed,
 	return err == -ENOENT ? 0 : err;
 }
 
+#define MAX_TARGETS 8
+
+struct target {
+	pid_t pid;
+	struct observer_bpf *skel;
+	struct ring_buffer *ring;
+	const struct bpf_map *active, *idle;
+	struct syscall_stats prev;
+	__u64 previous_ns;
+};
+
+static int attach_target(struct target *target, FILE *events)
+{
+	struct observer_bpf *skel;
+	int err;
+
+	skel = target->skel = observer_bpf__open();
+	if (!skel) {
+		fprintf(stderr, "Failed to open BPF object\n");
+		return -1;
+	}
+	skel->rodata->target_tgid = target->pid;
+	skel->rodata->threshold_ns = (__u64)alert_us * 1000;
+	skel->rodata->stream_events = events != NULL;
+
+	err = observer_bpf__load(skel);
+	if (err) {
+		fprintf(stderr, "Failed to load BPF programs: %s\n",
+			strerror(-err));
+		return -1;
+	}
+	if (events || alert_us) {
+		target->ring = ring_buffer__new(bpf_map__fd(skel->maps.events),
+					write_event, events, NULL);
+		if (!target->ring) {
+			perror("create ring consumer");
+			return -1;
+		}
+	}
+	err = observer_bpf__attach(skel);
+	if (err) {
+		fprintf(stderr, "Failed to attach BPF programs: %s\n",
+			strerror(-err));
+		return -1;
+	}
+	target->active = skel->maps.syscall_metrics_a;
+	target->idle = skel->maps.syscall_metrics_b;
+	return 0;
+}
+
+static int sample_target(struct target *target, struct syscall_stats *values,
+			 struct syscall_metrics *syscall_values, int num_cpus,
+			 FILE *events, int show_timing, int tag_timing)
+{
+	struct observer_bpf *skel = target->skel;
+	struct ring_buffer *ring = target->ring;
+	const __u32 key = 0;
+	struct timespec sampled;
+	int err;
+	const struct bpf_map *completed = target->active;
+	int next_map_fd = bpf_map__fd(target->idle);
+	__u64 now_ns;
+	struct syscall_stats cur;
+	struct syscall_interval delta;
+
+	/* The map swap waits for BPF writers to leave the old map. */
+	err = bpf_map__update_elem(skel->maps.active_syscall_metrics, &key,
+				  sizeof(key), &next_map_fd,
+				  sizeof(next_map_fd), 0);
+	if (err) {
+		if (err == -EINTR && stopping)
+			return 0;
+		fprintf(stderr, "Failed to switch syscall metrics map: %s\n",
+			strerror(-err));
+		return -1;
+	}
+	target->active = target->idle;
+	target->idle = completed;
+
+	err = bpf_map__lookup_elem(
+		skel->maps.stats, &key, sizeof(key), values,
+		(size_t)num_cpus * sizeof(*values), 0);
+	if (err) {
+		if (err == -EINTR && stopping)
+			return 0;
+		fprintf(stderr, "Failed to read syscall and scheduler stats: %s\n",
+			strerror(-err));
+		return -1;
+	}
+	if (clock_gettime(CLOCK_MONOTONIC, &sampled)) {
+		perror("clock_gettime");
+		return -1;
+	}
+	now_ns = monotonic_ns(&sampled);
+	cur = stats_sum(values, num_cpus, now_ns);
+	delta = stats_delta(&cur, &target->prev, now_ns - target->previous_ns);
+	cur.scheduler.balance_ns = delta.stats.scheduler.balance_ns;
+	err = read_syscall_top(completed, syscall_values, num_cpus, &delta.top);
+	if (err) {
+		if (err == -EINTR && stopping)
+			return 0;
+		fprintf(stderr, "Failed to read per-syscall metrics: %s\n",
+			strerror(-err));
+		return -1;
+	}
+	if (ring && (ring_buffer__consume(ring) < 0 || (events && fflush(events)))) {
+		fprintf(stderr, "Failed to write event stream\n");
+		return -1;
+	}
+	if (print_sample(target->pid, &delta))
+		return -1;
+	if (show_timing) {
+		if (tag_timing)
+			fprintf(stderr, "pid=%d ", target->pid);
+		fprintf(stderr, "elapsed_ns=%llu cpu_delta_ns=%lld\n",
+			now_ns - target->previous_ns,
+			cur.scheduler.balance_ns - target->prev.scheduler.balance_ns);
+	}
+	target->previous_ns = now_ns;
+	target->prev = cur;
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const struct sigaction action = {.sa_handler = on_signal};
-	const __u32 key = 0;
-	struct syscall_stats prev = {0};
+	struct target targets[MAX_TARGETS] = {0};
 	struct syscall_stats *values = NULL;
 	struct syscall_metrics *syscall_values = NULL;
-	struct observer_bpf *skel = NULL;
-	const struct bpf_map *active_metrics, *idle_metrics;
-	struct timespec deadline, sampled;
-	__u64 previous_ns;
+	struct timespec deadline;
 	int show_timing = getenv("OBSERVER_TIMING") != NULL;
 	int quiet = 0;
 	const char *log_path = NULL;
 	int ret = 1;
 	int num_cpus;
-	pid_t pid;
-	int err;
+	int count, err;
 
 	int interval = 1, duration = 0, opt;
 	const char *output = NULL, *event_path = NULL;
-	struct ring_buffer *ring = NULL;
 	FILE *events = NULL;
 	long remaining;
 
@@ -178,9 +295,17 @@ int main(int argc, char **argv)
 			goto usage;
 		}
 	}
-	if (argc - optind != 1 || parse_positive(argv[optind], &pid) ||
-	    duration % interval || (quiet && show_timing))
+	count = argc - optind;
+	if (count < 1 || count > MAX_TARGETS || duration % interval ||
+	    (quiet && show_timing))
 		goto usage;
+	for (int i = 0; i < count; i++) {
+		if (parse_positive(argv[optind + i], &targets[i].pid))
+			goto usage;
+		for (int j = 0; j < i; j++)
+			if (targets[j].pid == targets[i].pid)
+				goto usage;
+	}
 	remaining = duration ? duration / interval : -1;
 	if (log_path) {
 		FILE *log = fopen(log_path, "wx");
@@ -224,21 +349,6 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
-	skel = observer_bpf__open();
-	if (!skel) {
-		fprintf(stderr, "Failed to open BPF object\n");
-		goto out;
-	}
-	skel->rodata->target_tgid = pid;
-	skel->rodata->threshold_ns = (__u64)alert_us * 1000;
-	skel->rodata->stream_events = event_path != NULL;
-
-	err = observer_bpf__load(skel);
-	if (err) {
-		fprintf(stderr, "Failed to load BPF programs: %s\n",
-			strerror(-err));
-		goto out;
-	}
 	if (event_path) {
 		events = fopen(event_path, "wx");
 		if (!events) {
@@ -246,39 +356,23 @@ int main(int argc, char **argv)
 			goto out;
 		}
 	}
-	if (events || alert_us) {
-		ring = ring_buffer__new(bpf_map__fd(skel->maps.events),
-					write_event, events, NULL);
-		if (!ring) {
-			perror("create ring consumer");
+	for (int i = 0; i < count; i++)
+		if (attach_target(&targets[i], events))
 			goto out;
-		}
-	}
-	err = observer_bpf__attach(skel);
-	if (err) {
-		fprintf(stderr, "Failed to attach BPF programs: %s\n",
-			strerror(-err));
-		goto out;
-	}
-	active_metrics = skel->maps.syscall_metrics_a;
-	idle_metrics = skel->maps.syscall_metrics_b;
 	if (clock_gettime(CLOCK_MONOTONIC, &deadline)) {
 		perror("clock_gettime");
 		goto out;
 	}
+	for (int i = 0; i < count; i++) {
+		struct target *target = &targets[i];
 
-	previous_ns = monotonic_ns(&deadline);
-	skel->bss->observation_start_ns = previous_ns;
-	if (!quiet)
-		fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+		target->previous_ns = monotonic_ns(&deadline);
+		target->skel->bss->observation_start_ns = target->previous_ns;
+		if (!quiet)
+			fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", target->pid);
+	}
 
 	while (!stopping && remaining) {
-		const struct bpf_map *completed = active_metrics;
-		int next_map_fd = bpf_map__fd(idle_metrics);
-		__u64 now_ns;
-		struct syscall_stats cur;
-		struct syscall_interval delta;
-
 		deadline.tv_sec += interval;
 		err = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline,
 				     NULL);
@@ -289,70 +383,25 @@ int main(int argc, char **argv)
 			goto out;
 		}
 
-		/* The map swap waits for BPF writers to leave the old map. */
-		err = bpf_map__update_elem(skel->maps.active_syscall_metrics, &key,
-					  sizeof(key), &next_map_fd,
-					  sizeof(next_map_fd), 0);
-		if (err) {
-			if (err == -EINTR && stopping)
-				break;
-			fprintf(stderr, "Failed to switch syscall metrics map: %s\n",
-				strerror(-err));
-			goto out;
+		for (int i = 0; i < count && !stopping; i++) {
+			if (sample_target(&targets[i], values, syscall_values,
+					  num_cpus, events, show_timing, count > 1))
+				goto out;
 		}
-		active_metrics = idle_metrics;
-		idle_metrics = completed;
-
-		err = bpf_map__lookup_elem(
-			skel->maps.stats, &key, sizeof(key), values,
-			(size_t)num_cpus * sizeof(*values), 0);
-		if (err) {
-			if (err == -EINTR && stopping)
-				break;
-			fprintf(stderr, "Failed to read syscall and scheduler stats: %s\n",
-				strerror(-err));
-			goto out;
-		}
-		if (clock_gettime(CLOCK_MONOTONIC, &sampled)) {
-			perror("clock_gettime");
-			goto out;
-		}
-		now_ns = monotonic_ns(&sampled);
-		cur = stats_sum(values, num_cpus, now_ns);
-		delta = stats_delta(&cur, &prev, now_ns - previous_ns);
-		cur.scheduler.balance_ns = delta.stats.scheduler.balance_ns;
-		err = read_syscall_top(completed, syscall_values, num_cpus, &delta.top);
-		if (err) {
-			if (err == -EINTR && stopping)
-				break;
-			fprintf(stderr, "Failed to read per-syscall metrics: %s\n",
-				strerror(-err));
-			goto out;
-		}
-		if (ring && (ring_buffer__consume(ring) < 0 || (events && fflush(events)))) {
-			fprintf(stderr, "Failed to write event stream\n");
-			goto out;
-		}
-		if (print_sample(pid, &delta))
-			goto out;
-		if (show_timing)
-			fprintf(stderr, "elapsed_ns=%llu cpu_delta_ns=%lld\n",
-				now_ns - previous_ns,
-				cur.scheduler.balance_ns - prev.scheduler.balance_ns);
-		previous_ns = now_ns;
-		prev = cur;
 		if (remaining > 0)
 			remaining--;
 	}
 	ret = 0;
 
 out:
-	ring_buffer__free(ring);
+	for (int i = 0; i < count; i++) {
+		ring_buffer__free(targets[i].ring);
+		observer_bpf__destroy(targets[i].skel);
+	}
 	if (events && fclose(events)) {
 		perror("close event stream");
 		ret = 1;
 	}
-	observer_bpf__destroy(skel);
 	free(syscall_values);
 	free(values);
 	if (output && fclose(stdout)) {
@@ -362,7 +411,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID\n"
+	fprintf(stderr, "Usage: %s [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;
 }

@@ -1,6 +1,6 @@
 # eBPF Market Data Observer
 
-This Linux observer follows one process and its threads. Every second it reports completed system calls, negative returns and a five-bucket duration histogram. It also ranks syscall types by elapsed time. The measurements help separate frequent transfers from long waits when a producer and consumer exchange data through shared memory (SHM), UNIX stream sockets or loopback TCP.
+This Linux observer follows one to eight explicit processes and their threads. By default, every second it reports completed system calls, negative returns and a five-bucket duration histogram. It also ranks syscall types by elapsed time. The measurements help separate frequent transfers from long waits when a producer and consumer exchange data through shared memory (SHM), UNIX stream sockets or loopback TCP.
 
 Start with the **[benchmark report](REPORT.md)**. The I/O socket producers averaged almost exactly the same number of calls per sample, yet TCP recorded calls in only one interval and UNIX recorded calls in 14. The [activity figure](figures/syscall-activity.png) shows why the timing matters.
 

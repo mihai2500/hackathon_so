@@ -1,5 +1,6 @@
 """Integration checks for a privileged Linux host with bpftrace and BTF."""
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -132,6 +133,37 @@ def check_alert():
     print(alerts[0])
 
 
+def check_multiple(folder):
+    run(1, 1, success=False)
+    run(*range(1, 10), success=False)
+    path = folder / "pair.json"
+    code = "import os\ninput()\nos.kill(os.getpid(),0)\ninput()\n"
+    with ExitStack() as stack:
+        def spawn(*args, **kwargs):
+            proc = stack.enter_context(sp.Popen(args, text=True, **kwargs))
+            stack.callback(proc.kill)
+            return proc
+
+        active = spawn(sys.executable, "-c", code + "for _ in range(500): os.getpid()",
+                       stdin=sp.PIPE)
+        idle = spawn(sys.executable, "-c", code, stdin=sp.PIPE)
+        first, second = kernel_tgid(active), kernel_tgid(idle)
+        obs = spawn(OBSERVER, "-d", "2", "-e", str(path), str(first), str(second),
+                    stdout=sp.PIPE, stderr=sp.PIPE)
+        for pid in (first, second):
+            assert obs.stderr.readline().startswith(f"Watching PID {pid};")
+        active.stdin.write("go\n")
+        active.stdin.flush()
+        out, err = obs.communicate(timeout=6)
+        assert not err and obs.returncode == 0, err
+        rows = list(map(json.loads, out.splitlines()))
+        assert [r["pid"] for r in rows] == [first, second, first, second]
+        assert rows[0]["syscall_count"] >= 500
+        assert all(r["syscall_count"] == 0 for r in rows[1:])
+        assert all(e["pid"] == first for e in map(json.loads, path.read_text().splitlines()))
+        print("Isolated targets", [r["syscall_count"] for r in rows])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -140,3 +172,4 @@ if __name__ == "__main__":
         check_events(Path(tmp))
         check_threads(Path(tmp))
         check_alert()
+        check_multiple(Path(tmp))

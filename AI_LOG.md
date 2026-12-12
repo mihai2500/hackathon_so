@@ -89,3 +89,11 @@ The first live run loaded and attached the programs but returned zero counts whe
 | `wsl git diff --check` and `wsl git diff --exit-code -- market-data cpu-intensive io-intensive run.sh` | Both passed. |
 
 The live harness translated WSL PID `30090` to kernel TGID `30555` for the existing TGID filter. Bonus runs on the course VM and evidence for `REPORT.md` remain part of the team's benchmark work.
+
+### Teammate B — Benchmark captures and syscall analysis
+
+**Problem & Design Thinking:** All 18 captures were missing. The WSL PID differs from the kernel TGID, and quick jobs can finish before attachment. A temporary bpftrace probe stopped the two named workloads at exec and reported their TGIDs. A launcher resumed the selected role after attachment, retaining the producer's approximate 0.5 s lead. This includes setup waits and changes startup timing. [REPORT.md](REPORT.md) uses observed windows and separates two bonus repeats from the baseline.
+
+**How AI Was Used:** Teammate B requested the matrix and analysis. Codex ran the unchanged runner in isolated copies of `15065f9` and `a862707` (bonus), checked stderr and the raw data against workload sources, and wrote the report. The temporary WSL launcher used `wsl.exe -u root` for the observer. No observer or workload edits were needed.
+
+**Verification:** On Ubuntu 24.04 WSL2, `bazel version` selected 9.3.3 and `test -r /sys/kernel/btf/vmlinux` passed. Both revisions passed `bazel build //example:counter //observer:observer` and `bazel build //...` with Clang 18 and benchmark flags `-O3 -march=native`. With `M=/tmp/mdbench.bxwtxU`, the temporary commands `bash "$M/runone" core market-data unix producer` and `bash "$M/matrix"` ran all combinations serially via `BASH_ENV="$M/privilege.sh" bash run.sh "$w" "$ipc" "$r"`. An initial launcher failure produced no samples and was isolated before retrying. `bash "$M/runone" bonus1 io-intensive shm producer` and `bash "$M/runone" bonus1 io-intensive shm consumer` collected the repeats. `python3 "$M/audit.py" results`, `python3 "$M/verify.py" results`, `python3 "$M/bonus_audit.py" results/bonus` and `git diff --check` passed. All 170 baseline and 31 bonus rows balanced. Three baseline files had timestamp gaps. Course VM replication remains pending.

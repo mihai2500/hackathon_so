@@ -6,6 +6,7 @@ Start with the **[benchmark report](REPORT.md)**. The I/O socket producers avera
 
 | To explore | Open |
 |---|---|
+| Architecture, JSON fields and worked examples | [Technical guide](DOCUMENTATION.md) |
 | Measurements and caveats | [18 baseline captures](results/), [two separate Bonus #1 runs](results/bonus/) and [figures](figures/) |
 | Offline analysis | [Plotting and validation script](tools/plot_results.py) |
 | Collector | [Kernel hooks](observer/observer.bpf.c), [map values](observer/observer.h), [loader](observer/main.c) and [aggregation](observer/stats.c) |

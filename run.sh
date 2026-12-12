@@ -1,79 +1,78 @@
-#!/bin/bash
-# Usage: ./run.sh <workload> <ipc> [role]
-#   workload: market-data | cpu-intensive | io-intensive
-#   ipc:      shm | unix | net
-#   role:     consumer (default) | producer
-# Output:     results/<workload>-<ipc>-<role>.json (one JSON object per line)
-
+#!/usr/bin/env bash
+# Build once, then keep every invocation separate from the submitted evidence.
 set -euo pipefail
-
+cd "$(dirname "$0")"
 usage() {
-	echo "Usage: $0 <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer]" >&2
-	exit 1
+	echo "Usage: $0 <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer] | --all" >&2
+	exit 2
 }
 
-[ $# -ge 2 ] || usage
-workload=$1
-ipc=$2
-role=${3:-consumer}
+if [[ ${1:-} == --all && $# == 1 ]]; then
+	plots=${PLOT_PYTHON:-$HOME/.venvs/ebpf-plots/bin/python3}
+	[[ -x $plots ]] || plots=python3
+	"$plots" -c 'import matplotlib'
+else
+	[[ $# -ge 2 && $# -le 3 ]] || usage
+	[[ $1 =~ ^(market-data|cpu-intensive|io-intensive)$ ]] || usage
+	[[ $2 =~ ^(shm|unix|net)$ ]] || usage
+	[[ ${3-consumer} =~ ^(consumer|producer)$ ]] || usage
+fi
 
-case $workload in
-market-data) prefix=md ;;
-cpu-intensive) prefix=cpuint ;;
-io-intensive) prefix=io ;;
-*) usage ;;
-esac
+bazel=${BAZEL:-$HOME/.local/bin/bazel}
+[[ -x $bazel ]] || bazel=bazel
+"$bazel" build --repo_env=CC=clang --copt=-O3 --copt=-march=native //... >&2
 
-case $ipc in
-shm) dir=shm ;;
-unix) dir=unix-sock ;;
-net) dir=net-sock ;;
-*) usage ;;
-esac
+priv=(sudo)
+if (( EUID == 0 )); then
+	priv=()
+elif [[ -n ${WSL_DISTRO_NAME:-} ]] && command -v wsl.exe >/dev/null; then
+	priv=(wsl.exe -d "$WSL_DISTRO_NAME" -u root --exec)
+else
+	sudo -v
+fi
+mkdir -p runs
+out=$(mktemp -d "$PWD/runs/run-XXXXXXXX")
+echo "Output directory: $out" >&2
 
-case $role in
-consumer | producer) ;;
-*) usage ;;
-esac
-
-sudo=sudo
-[ "$(id -u)" -eq 0 ] && sudo=
-
-root=$(cd "$(dirname "$0")" && pwd)
-cd "$root"
-bazel build //... >/dev/null
-
-bin=$root/bazel-bin
-out=$root/results/$workload-$ipc-$role.json
-mkdir -p "$root/results"
-
-pids=()
-cleanup() {
-	kill "${pids[@]}" 2>/dev/null || true
-	wait 2>/dev/null || true
+capture() {
+	local file="$4/$1-$2-$3.json"
+	echo "Capturing $1 $2 $3" >&2
+	"${priv[@]}" python3 -IB tools/capture.py "$1" "$2" "$3" "$EUID" "$(id -g)" >"$file.partial"
+	mv "$file.partial" "$file"
+	echo "Saved $file ($(wc -l <"$file") samples)" >&2
 }
-trap cleanup EXIT
 
-# Workloads open their input files relative to the variant directory.
-cd "$root/$workload/$dir"
-
-"$bin/$workload/$prefix-$ipc-producer" >/dev/null &
-producer=$!
-pids+=("$producer")
-sleep 0.5
-
-"$bin/$workload/$prefix-$ipc-consumer" >/dev/null &
-consumer=$!
-pids+=("$consumer")
-
-target=$producer
-[ "$role" = consumer ] && target=$consumer
-
-$sudo "$bin/observer/observer" "$target" >"$out" &
-pids+=("$!")
-
-wait "$consumer" "$producer" || true
-# Let the observer emit the last interval.
-sleep 1.5
-
-echo "Observer output: $out ($(wc -l <"$out") samples)"
+if [[ $1 != --all ]]; then
+	capture "$1" "$2" "${3:-consumer}" "$out"
+else
+	mkdir "$out"/{bonus,experiments,figures}
+	for work in market-data cpu-intensive io-intensive; do
+		for ipc in shm unix net; do
+			for role in producer consumer; do
+				capture "$work" "$ipc" "$role" "$out"
+			done
+		done
+	done
+	for role in producer consumer; do
+		capture io-intensive shm "$role" "$out/bonus"
+	done
+	for test in compare burst extended overhead scheduler; do
+		case $test in
+		compare|overhead) ext=json ;;
+		*) ext=jsonl ;;
+		esac
+		cmd=(observer/experiments.py "$test")
+		[[ $test != scheduler ]] || cmd=(observer/scheduler_demo.py)
+		file="$out/experiments/$test.$ext"
+		"${priv[@]}" python3 -B "${cmd[@]}" >"$file.partial"
+		mv "$file.partial" "$file"
+	done
+	"$plots" tools/plot_results.py --input "$out" --output "$out/figures" >"$out/audit.txt"
+	(
+		root=$PWD
+		cd "$out/experiments"
+		"$plots" "$root/bench.py" "python3 \"$root/tools/thread_work.py\" {threads}" >thread-times.txt
+		mv benchmark.png ../figures/thread-scaling.png
+	)
+fi
+echo "$out"

@@ -8,6 +8,7 @@
 
 enum event_kind {
 	EVENT_SYSCALL,
+	EVENT_USER_STACK,
 	EVENT_THREAD_START,
 	EVENT_THREAD_EXIT,
 };
@@ -20,6 +21,14 @@ struct trace_event_record {
 	__u64 duration_ns;
 	__u32 tid;
 	__u32 nr;
+};
+
+#define USER_FRAMES 16
+
+struct observer_stack_record {
+	struct trace_event_record call;
+	__s64 bytes;
+	__u64 ips[USER_FRAMES];
 };
 
 struct syscall_start_record {

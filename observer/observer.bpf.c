@@ -12,6 +12,7 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 const volatile __u32 target_tgid;
 volatile __u64 observation_start_ns;
 const volatile __u32 stream_events;
+const volatile __u32 want_stacks;
 const volatile __u64 threshold_ns;
 
 /* A CO-RE flavor keeps scheduler accounting optional on other kernels. */
@@ -324,6 +325,31 @@ int on_sys_enter(struct trace_event_raw_sys_enter *ctx)
 	return 0;
 }
 
+static __always_inline void emit_stack(struct trace_event_raw_sys_exit *ctx,
+				       __u32 tid, __u32 nr, __u64 end, __u64 duration)
+{
+	struct observer_stack_record *stack;
+
+	stack = bpf_ringbuf_reserve(&events, sizeof(*stack), 0);
+	if (!stack) {
+		struct syscall_stats *cpu = this_cpu_stats();
+
+		if (cpu)
+			cpu->event_drops++;
+		return;
+	}
+	__builtin_memset(stack, 0, sizeof(*stack));
+	stack->call.kind = EVENT_USER_STACK;
+	stack->call.tgid = target_tgid;
+	stack->call.tid = tid;
+	stack->call.nr = nr;
+	stack->call.time_ns = end;
+	stack->call.duration_ns = duration;
+	stack->bytes = bpf_get_stack(ctx, stack->ips, sizeof(stack->ips),
+				     BPF_F_USER_STACK);
+	bpf_ringbuf_submit(stack, 0);
+}
+
 SEC("tracepoint/raw_syscalls/sys_exit")
 int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
@@ -363,6 +389,8 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 		emit_event(EVENT_SYSCALL, (__u32)pid_tgid, start.syscall_nr,
 			   end_ns, duration_ns, delay);
 	}
+	if (want_stacks && threshold_ns && duration_ns >= threshold_ns)
+		emit_stack(ctx, (__u32)pid_tgid, start.syscall_nr, end_ns, duration_ns);
 	if (!cpu_stats)
 		return 0;
 

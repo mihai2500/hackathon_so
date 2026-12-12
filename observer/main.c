@@ -1,3 +1,4 @@
+#include <sys/stat.h>
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
@@ -42,13 +43,36 @@ static int parse_positive(const char *str, int *value)
 
 static int show_faults;
 static int show_rss;
+static int capture_stacks;
 static int alert_us;
+
+static int write_stack(FILE *file, const struct observer_stack_record *stack)
+{
+	const struct trace_event_record *call = &stack->call;
+	int frames;
+
+	if (!file || stack->bytes > (__s64)sizeof(stack->ips))
+		return -EINVAL;
+	frames = stack->bytes > 0 ? stack->bytes / sizeof(stack->ips[0]) : 0;
+	if (fprintf(file, "{\"event\":\"user_stack\",\"pid\":%u,\"tid\":%u,"
+			  "\"time_ns\":%llu,\"id\":%u,\"duration_ns\":%llu,"
+			  "\"stack_error\":%lld,\"ips\":[",
+		    call->tgid, call->tid, call->time_ns, call->nr,
+		    call->duration_ns, stack->bytes < 0 ? stack->bytes : 0) < 0)
+		return -EIO;
+	for (int i = 0; i < frames; i++)
+		if (fprintf(file, "%s\"0x%llx\"", i ? "," : "", stack->ips[i]) < 0)
+			return -EIO;
+	return fputs("]}\n", file) == EOF ? -EIO : 0;
+}
 
 static int write_event(void *ctx, void *data, size_t size)
 {
 	const struct trace_event_record *event = data;
 	FILE *file = ctx;
 
+	if (size == sizeof(struct observer_stack_record) && event->kind == EVENT_USER_STACK)
+		return write_stack(file, data);
 	if (size != sizeof(*event))
 		return -EINVAL;
 	if (event->kind == EVENT_SYSCALL && alert_us &&
@@ -145,6 +169,7 @@ static int attach_target(struct target *target, FILE *events)
 		return -1;
 	}
 	skel->rodata->target_tgid = target->pid;
+	skel->rodata->want_stacks = capture_stacks;
 	skel->rodata->threshold_ns = (__u64)alert_us * 1000;
 	skel->rodata->stream_events = events != NULL;
 
@@ -324,13 +349,16 @@ int main(int argc, char **argv)
 	FILE *events = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "FRi:d:o:l:e:a:qvh")) != -1) {
+	while ((opt = getopt(argc, argv, "FRsi:d:o:l:e:a:qvh")) != -1) {
 		switch (opt) {
 		case 'F':
 			show_faults = 1;
 			break;
 		case 'R':
 			show_rss = 1;
+			break;
+		case 's':
+			capture_stacks = 1;
 			break;
 		case 'a':
 			if (parse_positive(optarg, &alert_us))
@@ -364,6 +392,8 @@ int main(int argc, char **argv)
 		}
 	}
 	count = argc - optind;
+	if (capture_stacks && (!event_path || !alert_us))
+		goto usage;
 	if (count < 1 || count > MAX_TARGETS || duration % interval ||
 	    (quiet && show_timing))
 		goto usage;
@@ -418,7 +448,11 @@ int main(int argc, char **argv)
 	}
 
 	if (event_path) {
+		/* User instruction pointers should be visible only to the caller. */
+		mode_t mask = umask(0077);
+
 		events = fopen(event_path, "wx");
+		umask(mask);
 		if (!events) {
 			perror(event_path);
 			goto out;
@@ -479,7 +513,8 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-F] [-R] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
+	fprintf(stderr, "Usage: %s [-F] [-R] [-s] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
+			"User stacks (-s) require -a and -e.\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;
 }

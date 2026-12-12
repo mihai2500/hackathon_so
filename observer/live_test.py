@@ -226,6 +226,27 @@ time.sleep(1.05)
     assert full["page_faults"] > 0
 
 
+def check_stacks(folder):
+    path = folder / "stacks.json"
+    run("-s", "-a", 100, 1, success=False)
+    run("-s", "-e", path, 1, success=False)
+    pid, out, _ = controlled(["-e", path, "-s", "-a", 20000, "-d", 1],
+                             "os.getpid()\ntime.sleep(.06)")
+    assert path.stat().st_mode & 0o077 == 0
+    events = list(map(json.loads, path.read_text().splitlines()))
+    stacks = [e for e in events if e["event"] == "user_stack"]
+    assert stacks and not json.loads(out)["event_drops"]
+    for stack in stacks:
+        assert stack["pid"] == pid and stack["duration_ns"] >= 20_000_000
+        assert any(e["event"] == "syscall" and e["time_ns"] == stack["time_ns"]
+                   and e["tid"] == stack["tid"] and e["id"] == stack["id"]
+                   for e in events)
+    sleep = next(s for s in stacks if s["id"] in (35, 230))
+    assert 0 < len(sleep["ips"]) <= 16 and sleep["stack_error"] == 0
+    assert all(int(ip, 16) > 0 for ip in sleep["ips"])
+    print("Sleep stack frames", len(sleep["ips"]))
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -238,3 +259,4 @@ if __name__ == "__main__":
         check_contention()
         check_faults()
         check_rss()
+        check_stacks(Path(tmp))

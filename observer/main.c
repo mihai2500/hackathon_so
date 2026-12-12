@@ -68,6 +68,13 @@ static int parse_disk(const char *arg)
 	return 0;
 }
 
+static int slow_limit;
+
+struct event_sink {
+	FILE *file;
+	struct slow_calls slowest;
+};
+
 static int alert_us;
 
 static int write_stack(FILE *file, const struct observer_stack_record *stack)
@@ -93,12 +100,15 @@ static int write_stack(FILE *file, const struct observer_stack_record *stack)
 static int write_event(void *ctx, void *data, size_t size)
 {
 	const struct trace_event_record *event = data;
-	FILE *file = ctx;
+	struct event_sink *sink = ctx;
+	FILE *file = sink->file;
 
 	if (size == sizeof(struct observer_stack_record) && event->kind == EVENT_USER_STACK)
 		return write_stack(file, data);
 	if (size != sizeof(*event))
 		return -EINVAL;
+	if (event->kind == EVENT_SYSCALL && slow_limit)
+		slow_add(&sink->slowest, event, (size_t)slow_limit);
 	if (event->kind == EVENT_SYSCALL && alert_us &&
 	    event->duration_ns >= (__u64)alert_us * 1000) {
 		char delay[32] = "unknown";
@@ -178,6 +188,7 @@ struct target {
 	struct observer_bpf *skel;
 	struct ring_buffer *ring;
 	const struct bpf_map *active, *idle;
+	struct event_sink sink;
 	struct io_table previous_io;
 	struct syscall_stats prev;
 	__u64 previous_ns;
@@ -235,6 +246,7 @@ static int attach_target(struct target *target, FILE *events)
 	skel->rodata->want_stacks = capture_stacks;
 	skel->rodata->threshold_ns = (__u64)alert_us * 1000;
 	skel->rodata->stream_events = events != NULL;
+	skel->rodata->rank_calls = slow_limit != 0;
 
 	skel->rodata->disk_major = disk_major;
 	skel->rodata->disk_minor = disk_minor;
@@ -263,9 +275,10 @@ static int attach_target(struct target *target, FILE *events)
 			strerror(-err));
 		return -1;
 	}
-	if (events || alert_us) {
+	if (events || alert_us || slow_limit) {
+		target->sink.file = events;
 		target->ring = ring_buffer__new(bpf_map__fd(skel->maps.events),
-					write_event, events, NULL);
+					write_event, &target->sink, NULL);
 		if (!target->ring) {
 			perror("create ring consumer");
 			return -1;
@@ -381,6 +394,10 @@ static int sample_target(struct target *target, struct syscall_stats *values,
 			strerror(-err));
 		return -1;
 	}
+	if (slow_limit) {
+		target->sink.slowest.used = 0;
+		delta.slowest = &target->sink.slowest;
+	}
 	if (ring && (ring_buffer__consume(ring) < 0 || (events && fflush(events)))) {
 		fprintf(stderr, "Failed to write event stream\n");
 		return -1;
@@ -437,7 +454,7 @@ int main(int argc, char **argv)
 	FILE *events = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "B:FRsIi:d:o:l:e:a:qvh")) != -1) {
+	while ((opt = getopt(argc, argv, "n:B:FRsIi:d:o:l:e:a:qvh")) != -1) {
 		switch (opt) {
 		case 'F':
 			show_faults = 1;
@@ -450,6 +467,11 @@ int main(int argc, char **argv)
 			break;
 		case 'I':
 			show_io = 1;
+			break;
+		case 'n':
+			if (parse_positive(optarg, &slow_limit) ||
+			    slow_limit > SLOW_CALL_LIMIT)
+				goto usage;
 			break;
 		case 'B':
 			if (parse_disk(optarg))
@@ -613,7 +635,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-B major:minor] [-F] [-R] [-s] [-I] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
+	fprintf(stderr, "Usage: %s [-n 1..16] [-B major:minor] [-F] [-R] [-s] [-I] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
 			"User stacks (-s) require -a and -e.\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;

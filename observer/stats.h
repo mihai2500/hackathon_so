@@ -8,6 +8,7 @@
 
 #include "observer.h"
 
+#define SLOW_CALL_LIMIT 16
 #define SYSCALL_TOP_COUNT 5
 
 struct syscall_rank {
@@ -34,10 +35,19 @@ void io_add(struct transfer_counts *total, const struct transfer_counts *part);
 int io_update(struct io_table *previous, struct io_table *interval, int fd,
 	      struct transfer_counts total);
 
+struct slow_calls {
+	size_t used;
+	struct trace_event_record calls[SLOW_CALL_LIMIT];
+};
+
+void slow_add(struct slow_calls *list, const struct trace_event_record *call,
+	      size_t limit);
+
 struct syscall_interval {
 	struct syscall_stats stats;
 	__u64 syscall_count;
 	double cpu_percent;
+	const struct slow_calls *slowest;
 	const struct io_table *io;
 	__u64 elapsed_ns;
 	int show_disk;

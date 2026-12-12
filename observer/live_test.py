@@ -336,6 +336,22 @@ os.close(fd)
     assert not quiet["block_io_requests"]
 
 
+def check_slowest():
+    run("-n", 0, 1, success=False)
+    run("-n", 17, 1, success=False)
+    pid, out, _ = controlled(["-n", 2, "-d", 2], """
+for delay in (0.03, 0.06, 0.01):
+    time.sleep(delay)
+""")
+    active, quiet = map(json.loads, out.splitlines())
+    calls = active["slowest_calls"]
+    assert len(calls) == 2 and not quiet["slowest_calls"]
+    assert all(c["tid"] == pid and "nanosleep" in c["name"] for c in calls)
+    assert calls[0]["duration_ns"] >= calls[1]["duration_ns"] >= 29_000_000
+    assert calls[0]["duration_ns"] >= 59_000_000 and not active["event_drops"]
+    print("Slowest calls in ns", [c["duration_ns"] for c in calls])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -352,3 +368,4 @@ if __name__ == "__main__":
         check_io()
         check_io_capacity(Path(tmp))
         check_disk(Path(tmp))
+        check_slowest()

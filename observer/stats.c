@@ -209,6 +209,25 @@ struct syscall_metrics syscall_metrics_sum(const struct syscall_metrics *values,
 	return total;
 }
 
+/* Maintain descending time, keeping delivery order for equal durations. */
+void slow_add(struct slow_calls *list, const struct trace_event_record *call,
+	      size_t limit)
+{
+	size_t i = 0;
+
+	if (!limit || limit > SLOW_CALL_LIMIT || list->used > limit)
+		return;
+	while (i < list->used && list->calls[i].duration_ns >= call->duration_ns)
+		i++;
+	if (i == limit)
+		return;
+	if (list->used < limit)
+		list->used++;
+	memmove(&list->calls[i + 1], &list->calls[i],
+		(list->used - i - 1) * sizeof(*call));
+	list->calls[i] = *call;
+}
+
 void stats_top_add(struct syscall_top *top, __u32 id,
 		   const struct syscall_metrics *metrics)
 {
@@ -295,6 +314,34 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		return -1;
 	buf += len;
 	size -= len;
+	if (delta->slowest) {
+		const struct slow_calls *list = delta->slowest;
+
+		if (list->used > SLOW_CALL_LIMIT)
+			return -1;
+		len = snprintf(buf, size, ",\"slowest_calls\":[");
+		if (len < 0 || (size_t)len >= size)
+			return -1;
+		buf += len;
+		size -= len;
+		for (size_t i = 0; i < list->used; i++) {
+			const struct trace_event_record *call = &list->calls[i];
+
+			len = snprintf(buf, size,
+				       "%s{\"name\":\"%s\",\"id\":%u,\"tid\":%u,"
+				       "\"time_ns\":%llu,\"duration_ns\":%llu}",
+				       i ? "," : "", syscall_name(call->nr), call->nr,
+				       call->tid, call->time_ns, call->duration_ns);
+			if (len < 0 || (size_t)len >= size)
+				return -1;
+			buf += len;
+			size -= len;
+		}
+		if (!size)
+			return -1;
+		*buf++ = ']';
+		size--;
+	}
 	if (delta->show_faults) {
 		const struct fault_stats *f = &s->faults;
 		const __u64 *h = f->latency.hist;

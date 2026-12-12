@@ -171,6 +171,21 @@ int main(void)
 	CHECK(strstr(line, "\"block_io_requests\":2,"));
 	CHECK(strstr(line, "\"id\":\"8:0\",\"requests\":7,"));
 
+	struct slow_calls slow = {0};
+	struct trace_event_record call = {.tid = 7, .nr = SYS_read, .duration_ns = 50};
+
+	slow_add(&slow, &call, 2);
+	call.tid = 8;
+	slow_add(&slow, &call, 2);
+	call.duration_ns = 100;
+	slow_add(&slow, &call, 2);
+	CHECK(slow.used == 2 && slow.calls[0].duration_ns == 100);
+	CHECK(slow.calls[1].tid == 7);
+	fd.slowest = &slow;
+	CHECK(stats_format_json(line, sizeof(line), 1, 42, &fd) == 0);
+	CHECK(strstr(line, "\"slowest_calls\":[{\"name\":\"read\""));
+	CHECK(stats_format_json(line, strlen(line), 1, 42, &fd) == -1);
+
 	CHECK(test_scheduler() == 0);
 	CHECK(total.errors == 5);
 	CHECK(total.unmatched_exits == 11);

@@ -11,6 +11,7 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
 const volatile __u32 target_tgid;
 volatile __u64 observation_start_ns;
+const volatile __u32 rank_calls;
 const volatile __u32 stream_events;
 const volatile __u8 io_direction[SYSCALL_NR_LIMIT];
 const volatile __u32 disk_major;
@@ -437,7 +438,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	duration_ns = end_ns - start.start_ns;
 	failed = ctx->ret < 0;
 	record_syscall(start.syscall_nr, duration_ns, failed);
-	if (stream_events || (threshold_ns && duration_ns >= threshold_ns)) {
+	if (stream_events || rank_calls || (threshold_ns && duration_ns >= threshold_ns)) {
 		__u64 delay = ~0ULL;
 
 		if (threshold_ns && duration_ns >= threshold_ns) {

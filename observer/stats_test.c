@@ -118,6 +118,18 @@ int main(void)
 	scheduler_switch(&cpu, 1, 0, 300, 100);
 	CHECK(cpu.balance_ns == 150 && cpu.switches == 3);
 
+	struct syscall_stats fault_cpus[2] = {0};
+	fault_cpus[0].faults.minor = 4;
+	fault_cpus[1].faults.major = 2;
+	fault_cpus[1].faults.latency.hist[4] = 2;
+	struct syscall_stats faults = stats_sum(fault_cpus, 2, 0);
+	struct syscall_interval fd = stats_delta(&faults, &fault_cpus[0], 1);
+	fd.show_faults = 1;
+	CHECK(fd.stats.faults.latency.hist[4] == 2);
+	CHECK(stats_format_json(line, sizeof(line), 1, 42, &fd) == 0);
+	CHECK(strstr(line, "\"page_faults\":2,\"minor_page_faults\":0,\"major_page_faults\":2,"));
+	CHECK(stats_format_json(line, strlen(line), 1, 42, &fd) == -1);
+
 	CHECK(test_scheduler() == 0);
 	CHECK(total.errors == 5);
 	CHECK(total.unmatched_exits == 11);

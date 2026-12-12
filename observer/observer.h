@@ -66,7 +66,15 @@ struct duration_stats {
 	__u64 hist[SYSCALL_HIST_BUCKETS];
 };
 
+struct fault_stats {
+	__u64 minor;
+	__u64 major;
+	struct duration_stats latency;
+	__u64 missed;
+};
+
 struct syscall_stats {
+	struct fault_stats faults;
 	struct duration_stats runnable;
 	struct duration_stats off_cpu;
 	__u64 blocked_ns;

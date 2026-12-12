@@ -30,7 +30,9 @@ def controlled(options, code):
                           stdout=sp.PIPE, stderr=sp.PIPE) as obs:
                 try:
                     ready = obs.stderr.readline()
-                    assert ready.startswith(f"Watching PID {tgid};"), ready
+                    if not ready.startswith(f"Watching PID {tgid};"):
+                        obs.kill()
+                        raise RuntimeError(ready + obs.stderr.read())
                     child.stdin.write("go\n")
                     child.stdin.flush()
                     out, err = obs.communicate(timeout=10)
@@ -189,6 +191,24 @@ time.sleep(.12)
     print("Off CPU ms", total, "blocked", blocked, "runnable", ready)
 
 
+def check_faults():
+    _, out, _ = controlled(["-F", "-d", 2], """
+import mmap
+region = mmap.mmap(-1, 1024 * mmap.PAGESIZE, flags=mmap.MAP_PRIVATE)
+region.madvise(mmap.MADV_NOHUGEPAGE)
+for p in range(1024):
+    region[p * mmap.PAGESIZE] = 1
+""")
+    first, quiet = map(json.loads, out.splitlines())
+    assert first["minor_page_faults"] >= 1024, first
+    assert first["page_faults"] == first["minor_page_faults"] + first["major_page_faults"]
+    assert sum(first["page_fault_duration_histogram_us"]) == first["page_faults"]
+    assert first["page_fault_time_ns"] > 0 and not first["fault_misses"]
+    assert quiet["page_faults"] == 0
+    print("Page faults", first["minor_page_faults"], first["major_page_faults"],
+          first["page_fault_duration_histogram_us"], first["page_fault_time_ns"])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -199,3 +219,4 @@ if __name__ == "__main__":
         check_alert()
         check_multiple(Path(tmp))
         check_contention()
+        check_faults()

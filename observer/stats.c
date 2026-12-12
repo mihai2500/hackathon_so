@@ -1,3 +1,4 @@
+#include <string.h>
 #include <stdio.h>
 #include <sys/syscall.h>
 
@@ -48,6 +49,12 @@ struct syscall_stats stats_sum(const struct syscall_stats *values,
 		total.scheduler.switches += s->scheduler.switches;
 		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 			total.duration_hist[b] += s->duration_hist[b];
+		total.faults.minor += s->faults.minor;
+		total.faults.major += s->faults.major;
+		total.faults.missed += s->faults.missed;
+		total.faults.latency.total_ns += s->faults.latency.total_ns;
+		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+			total.faults.latency.hist[b] += s->faults.latency.hist[b];
 		total.off_cpu.total_ns += s->off_cpu.total_ns;
 		total.blocked_ns += s->blocked_ns;
 		total.off_runnable_ns += s->off_runnable_ns;
@@ -78,6 +85,14 @@ struct syscall_interval stats_delta(const struct syscall_stats *current,
 			current->duration_hist[b] - previous->duration_hist[b];
 		delta.syscall_count += delta.stats.duration_hist[b];
 	}
+	delta.stats.faults.minor = current->faults.minor - previous->faults.minor;
+	delta.stats.faults.major = current->faults.major - previous->faults.major;
+	delta.stats.faults.missed = current->faults.missed - previous->faults.missed;
+	delta.stats.faults.latency.total_ns =
+		current->faults.latency.total_ns - previous->faults.latency.total_ns;
+	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		delta.stats.faults.latency.hist[b] =
+			current->faults.latency.hist[b] - previous->faults.latency.hist[b];
 	delta.stats.off_cpu.total_ns =
 		current->off_cpu.total_ns - previous->off_cpu.total_ns;
 	delta.stats.blocked_ns = current->blocked_ns - previous->blocked_ns;
@@ -198,7 +213,7 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		       "\"off_cpu_time_ms\":%.6f,\"off_cpu_blocked_ms\":%.6f,"
 		       "\"off_cpu_runnable_ms\":%.6f,"
 		       "\"off_cpu_histogram_us\":[%llu,%llu,%llu,%llu,%llu],"
-		       "\"context_switches\":%llu}\n",
+		       "\"context_switches\":%llu",
 		       s->scheduler.balance_ns / 1000000.0, delta->cpu_percent,
 		       s->cpu_migrations,
 		       s->event_drops,
@@ -210,5 +225,28 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		       s->off_cpu.hist[0], s->off_cpu.hist[1], s->off_cpu.hist[2],
 		       s->off_cpu.hist[3], s->off_cpu.hist[4],
 		       s->scheduler.switches);
-	return len < 0 || (size_t)len >= size ? -1 : 0;
+	if (len < 0 || (size_t)len >= size)
+		return -1;
+	buf += len;
+	size -= len;
+	if (delta->show_faults) {
+		const struct fault_stats *f = &s->faults;
+		const __u64 *h = f->latency.hist;
+
+		len = snprintf(buf, size,
+			       ",\"page_faults\":%llu,\"minor_page_faults\":%llu,"
+			       "\"major_page_faults\":%llu,\"fault_misses\":%llu,"
+			       "\"page_fault_duration_histogram_us\":[%llu,%llu,%llu,%llu,%llu],"
+			       "\"page_fault_time_ns\":%llu",
+			       f->minor + f->major, f->minor, f->major, f->missed,
+			       h[0], h[1], h[2], h[3], h[4], f->latency.total_ns);
+		if (len < 0 || (size_t)len >= size)
+			return -1;
+		buf += len;
+		size -= len;
+	}
+	if (size < 3)
+		return -1;
+	memcpy(buf, "}\n", 3);
+	return 0;
 }

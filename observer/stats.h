@@ -24,6 +24,7 @@ struct syscall_interval {
 	struct syscall_stats stats;
 	__u64 syscall_count;
 	double cpu_percent;
+	int show_faults;
 	struct syscall_top top;
 };
 

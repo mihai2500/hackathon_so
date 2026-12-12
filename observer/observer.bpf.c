@@ -116,6 +116,78 @@ static __always_inline void add_duration(struct duration_stats *stats, __u64 ns)
 	}
 }
 
+/* Only credit a fault when Linux accounts it to the calling thread. */
+struct fault_start {
+	__u64 ns;
+	__u64 minor;
+	__u64 major;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 4096);
+	__type(key, __u64);
+	__type(value, struct fault_start);
+} fault_starts SEC(".maps");
+
+SEC("fentry/handle_mm_fault")
+int fault_enter(void *ctx)
+{
+	__u64 key = bpf_get_current_pid_tgid();
+	struct fault_start start = {};
+	struct task_struct *task;
+
+	(void)ctx;
+	if (!is_target(key))
+		return 0;
+	task = (void *)bpf_get_current_task();
+	start.ns = bpf_ktime_get_ns();
+	if (BPF_CORE_READ_INTO(&start.minor, task, min_flt) ||
+	    BPF_CORE_READ_INTO(&start.major, task, maj_flt))
+		return 0;
+	bpf_map_update_elem(&fault_starts, &key, &start, BPF_ANY);
+	return 0;
+}
+
+SEC("fexit/handle_mm_fault")
+int fault_exit(void *ctx)
+{
+	__u64 key = bpf_get_current_pid_tgid();
+	struct fault_start *entry, start;
+	struct syscall_stats *cpu;
+	struct task_struct *task;
+	__u64 now, minor, major;
+
+	(void)ctx;
+	if (!is_target(key))
+		return 0;
+	now = bpf_ktime_get_ns();
+	cpu = this_cpu_stats();
+	if (!cpu)
+		return 0;
+	entry = bpf_map_lookup_elem(&fault_starts, &key);
+	if (!entry) {
+		cpu->faults.missed++;
+		return 0;
+	}
+	start = *entry;
+	bpf_map_delete_elem(&fault_starts, &key);
+	task = (void *)bpf_get_current_task();
+	if (BPF_CORE_READ_INTO(&minor, task, min_flt) ||
+	    BPF_CORE_READ_INTO(&major, task, maj_flt)) {
+		cpu->faults.missed++;
+		return 0;
+	}
+	if (major > start.major)
+		cpu->faults.major++;
+	else if (minor > start.minor)
+		cpu->faults.minor++;
+	else
+		return 0;
+	add_duration(&cpu->faults.latency, now - start.ns);
+	return 0;
+}
+
 static __always_inline int record_ready(struct task_struct *task)
 {
 	if (observation_start_ns && BPF_CORE_READ(task, tgid) == target_tgid) {

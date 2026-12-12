@@ -39,6 +39,7 @@ static int parse_positive(const char *str, int *value)
 	return 0;
 }
 
+static int show_faults;
 static int alert_us;
 
 static int write_event(void *ctx, void *data, size_t size)
@@ -80,7 +81,7 @@ static int write_event(void *ctx, void *data, size_t size)
 
 static int print_sample(pid_t pid, const struct syscall_interval *delta)
 {
-	char line[2048];
+	char line[8192];
 	time_t timestamp = time(NULL);
 
 	if (timestamp == (time_t)-1) {
@@ -145,6 +146,12 @@ static int attach_target(struct target *target, FILE *events)
 	skel->rodata->threshold_ns = (__u64)alert_us * 1000;
 	skel->rodata->stream_events = events != NULL;
 
+	if (!show_faults &&
+	    (bpf_program__set_autoload(skel->progs.fault_enter, false) ||
+	     bpf_program__set_autoload(skel->progs.fault_exit, false))) {
+		fprintf(stderr, "Cannot disable fault probes\n");
+		return -1;
+	}
 	err = observer_bpf__load(skel);
 	if (err) {
 		fprintf(stderr, "Failed to load BPF programs: %s\n",
@@ -229,6 +236,7 @@ static int sample_target(struct target *target, struct syscall_stats *values,
 		fprintf(stderr, "Failed to write event stream\n");
 		return -1;
 	}
+	delta.show_faults = show_faults;
 	if (print_sample(target->pid, &delta))
 		return -1;
 	if (show_timing) {
@@ -262,8 +270,11 @@ int main(int argc, char **argv)
 	FILE *events = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "i:d:o:l:e:a:qvh")) != -1) {
+	while ((opt = getopt(argc, argv, "Fi:d:o:l:e:a:qvh")) != -1) {
 		switch (opt) {
+		case 'F':
+			show_faults = 1;
+			break;
 		case 'a':
 			if (parse_positive(optarg, &alert_us))
 				goto usage;
@@ -411,7 +422,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
+	fprintf(stderr, "Usage: %s [-F] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;
 }

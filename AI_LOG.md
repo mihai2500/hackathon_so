@@ -97,3 +97,20 @@ The live harness translated WSL PID `30090` to kernel TGID `30555` for the exist
 **How AI Was Used:** Teammate B requested the matrix and analysis. Codex ran the unchanged runner in isolated copies of `15065f9` and `a862707` (bonus), checked stderr and the raw data against workload sources, and wrote the report. The temporary WSL launcher used `wsl.exe -u root` for the observer. No observer or workload edits were needed.
 
 **Verification:** On Ubuntu 24.04 WSL2, `bazel version` selected 9.3.3 and `test -r /sys/kernel/btf/vmlinux` passed. Both revisions passed `bazel build //example:counter //observer:observer` and `bazel build //...` with Clang 18 and benchmark flags `-O3 -march=native`. With `M=/tmp/mdbench.bxwtxU`, the temporary commands `bash "$M/runone" core market-data unix producer` and `bash "$M/matrix"` ran all combinations serially via `BASH_ENV="$M/privilege.sh" bash run.sh "$w" "$ipc" "$r"`. An initial launcher failure produced no samples and was isolated before retrying. `bash "$M/runone" bonus1 io-intensive shm producer` and `bash "$M/runone" bonus1 io-intensive shm consumer` collected the repeats. `python3 "$M/audit.py" results`, `python3 "$M/verify.py" results`, `python3 "$M/bonus_audit.py" results/bonus` and `git diff --check` passed. All 170 baseline and 31 bonus rows balanced. Three baseline files had timestamp gaps. Course VM replication remains pending.
+
+### Milestone 4 — Teammate B's capture audit and figures
+
+**Problem & Design Thinking:** Similar window averages can hide different bursts. The [plotter](tools/plot_results.py) keeps zero samples, marks timestamp gaps and weights each call equally when combining buckets. It plots the second sample from each bonus repeat separately because a top-five list cannot recover totals for omitted types. The existing thread-count benchmark remains independent.
+
+**How AI Was Used:** Mihai specified the comparisons and evidence checks. Codex reviewed the sources, implemented the offline plotter on `feat/benchmark-plots`, regenerated the [PNGs](figures/), inspected their rendered labels and checked numerical values against the original rows. Codex used a separate Git worktree to avoid interfering with Teammate A's checkout.
+
+**Verification:** From the module root at base `b9729f6`, Codex used Python 3.12.3, Matplotlib 3.11.2 and temporary checks under `P=/tmp/plots.W4WEMYm2`. The temporary Bazel configuration used Bazelisk, local libbpf headers, a separate output prefix and host flags `-Wall -Wextra -Werror -g -fsanitize=address,undefined`. BPF genrules were unchanged.
+
+| Command | Observed result |
+|---|---|
+| `test -r /sys/kernel/btf/vmlinux && bazel version` | Readable BTF and Bazel 9.3.3. |
+| `bazel build //example:counter //observer:observer && bazel build //... && bazel test //observer:stats_test` | Both builds passed, 33 workspace targets and one passing test. |
+| `python3 tools/plot_results.py --input results --output figures` | All 18 baseline and two bonus files parsed. The 170 baseline rows included 75 idle samples, 151,441 calls, 45 negative returns, zero unmatched exits and zero start failures. Three baseline files and one bonus file had timestamp gaps. |
+| `python3 "$P/crosscheck.py"` and `PYTHONPATH=tools python3 -B "$P/plot_checks.py"` | Independent report arithmetic, invalid inputs, zero totals, weighted shares and plot coordinates passed. TCP opened with 10,135 calls. SHM consumer latency reached at least 1 ms for 9,995 of 30,070 calls. The leading second-sample bonus totals were 994,067 µs and 965,737 µs. |
+| `python3 tools/plot_results.py --input results --output "$P/reproduced"` and `diff -qr figures "$P/reproduced"` | All three PNGs reproduced byte for byte. |
+| `bash "$P/smoke.sh"` | A separate WSL2 getpid/sleep target mapped PID 84977 to kernel TGID 85490. The initial check incorrectly assumed no call could be in flight. Allowing one unmatched exit at attachment, the repeat passed with 199 and 200 matched calls, one initial unmatched exit and no start failures. No benchmark was rerun. Course VM replication remains pending. |

@@ -1,4 +1,4 @@
-# Patru modele C11/POSIX pentru Linux
+# Modele C11/POSIX și eBPF pentru Linux
 
 Coada și memoria partajată au fiecare propriul `main`. Pentru exemplul de I/O, copiază blocurile din secțiunile 2 și 4, în această ordine, în același fișier `.c`. Compilează câte un exemplu lângă `utils.h` cu `wsl make`. Pentru teste cu `epoll`, dă-i aplicației un pipe la intrarea standard.
 
@@ -257,3 +257,136 @@ int main(void)
 ```
 
 Dacă aplicația are fire de lucru, creează-le cât semnalele sunt blocate, ca să moștenească masca. Deblochează-le doar în coordonator. După `read_loop`, coordonatorul blochează din nou semnalele, apelează `queue_shutdown`, face `pthread_join` pentru toate firele și abia apoi distruge resursele.
+
+## 5. libbpf CO-RE cu o hartă hash și un ring buffer
+
+Loaderul înscrie propriul PID în harta `watched`, atașează un program la intrarea în `getpid` și face el însuși acel apel. Programul BPF acceptă doar evenimentele procesului înscris, citește TID-ul cu CO-RE și îl trimite către loader. Exemplul rulează o singură măsurare, în namespace-ul PID inițial al distribuției WSL. Relocările CO-RE folosesc BTF-ul kernelului la încărcare. [Documentația libbpf](https://docs.kernel.org/bpf/libbpf/libbpf_overview.html)
+
+**`observe.bpf.c`** — obiectul încărcat în kernel
+
+```c
+#include "vmlinux.h"
+#include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1);
+    __type(key, __u32);        /* TGID */
+    __type(value, __u8);       /* prezența cheii activează observarea */
+} watched SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_RINGBUF);
+    __uint(max_entries, 65536);
+} events SEC(".maps");
+
+SEC("tp/syscalls/sys_enter_getpid")
+int observe(void *ctx)
+{
+    (void)ctx;
+    __u64 id = bpf_get_current_pid_tgid();
+    __u32 tgid = id >> 32;
+    if ((__u32)id != tgid)    /* doar firul principal declanșează măsurarea */
+        return 0;
+    __u8 *enabled = bpf_map_lookup_elem(&watched, &tgid);
+    if (!enabled)
+        return 0;
+
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    __u32 tid = BPF_CORE_READ(task, pid);
+    __u32 *sample = bpf_ringbuf_reserve(&events, sizeof(tid), 0);
+    if (!sample)
+        return 0;
+    *sample = tid;
+    bpf_ringbuf_submit(sample, 0);
+    return 0;
+}
+
+char LICENSE[] SEC("license") = "GPL";
+```
+
+**`loader.c`** — aplicația user-space pentru libbpf 1.x
+
+```c
+#define _GNU_SOURCE
+#include "utils.h"
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static int on_event(void *ctx, void *data, size_t size)
+{
+    uint32_t *tid = ctx;
+    if (size != sizeof *tid)
+        return -EBADMSG;
+    memcpy(tid, data, size);
+    return 0;
+}
+
+int main(void)
+{
+    struct bpf_object *obj = bpf_object__open_file("observe.bpf.o", NULL);
+    DIE(!obj, "bpf_object__open_file");
+    struct ring_buffer *ring = NULL;
+    struct bpf_link *link = NULL;
+    uint32_t pid = (uint32_t)getpid(), tid = 0;
+    const uint8_t enabled = 1;
+    const char *step = "bpf_object__load";
+    int rc = bpf_object__load(obj);
+    if (rc < 0) goto cleanup;
+
+    step = "find map watched";
+    int watched_fd = bpf_object__find_map_fd_by_name(obj, "watched");
+    if (watched_fd < 0) { rc = watched_fd; goto cleanup; }
+    step = "bpf_map_update_elem";
+    rc = bpf_map_update_elem(watched_fd, &pid, &enabled, BPF_ANY);
+    if (rc < 0) { rc = -errno; goto cleanup; }
+
+    step = "find map events";
+    int events_fd = bpf_object__find_map_fd_by_name(obj, "events");
+    if (events_fd < 0) { rc = events_fd; goto cleanup; }
+    step = "ring_buffer__new";
+    ring = ring_buffer__new(events_fd, on_event, &tid, NULL);
+    if (!ring) { rc = -errno; goto cleanup; }
+    step = "find program observe";
+    struct bpf_program *prog = bpf_object__find_program_by_name(obj, "observe");
+    if (!prog) { rc = -ENOENT; goto cleanup; }
+    step = "bpf_program__attach";
+    link = bpf_program__attach(prog);
+    if (!link) { rc = -errno; goto cleanup; }
+
+    step = "syscall getpid";
+    if (syscall(SYS_getpid) == -1) { rc = -errno; goto cleanup; }
+    step = "ring_buffer__poll";
+    do { rc = ring_buffer__poll(ring, 1500); } while (rc == -EINTR);
+    if (rc < 0) goto cleanup;
+    if (rc == 0) { rc = -ETIMEDOUT; goto cleanup; }
+    step = "TID primit";
+    if (tid != pid) { rc = -EBADMSG; goto cleanup; }
+    log_msg("TID confirmat: %" PRIu32, tid);
+    rc = 0;
+
+cleanup:
+    if (link) {
+        int err = bpf_link__destroy(link);
+        if (rc == 0 && err < 0) { rc = err; step = "bpf_link__destroy"; }
+    }
+    ring_buffer__free(ring);
+    bpf_object__close(obj);
+    if (rc < 0) { errno = -rc; DIE(1, step); }
+    return 0;
+}
+```
+
+Pune cele două surse lângă `Makefile`, `utils.h` și `vmlinux.h`. Ai nevoie de Clang cu backend BPF, antetele și bibliotecile de dezvoltare libbpf, libelf și zlib, precum și de tracepoint-ul `syscalls/sys_enter_getpid` în kernelul WSL. Rulează din acel folder:
+
+```powershell
+wsl make
+wsl sudo ./app
+```
+
+La succes apare `TID confirmat`, apoi loaderul detașează programul și închide hărțile. Pentru a construi numai obiectele BPF folosește `wsl make bpf`. Pentru a verifica loaderul folosește `wsl make tsan` sau `wsl make asan`.

@@ -1,3 +1,4 @@
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <limits.h>
@@ -44,6 +45,7 @@ static int parse_positive(const char *str, int *value)
 static int show_faults;
 static int show_rss;
 static int capture_stacks;
+static int show_io;
 static int alert_us;
 
 static int write_stack(FILE *file, const struct observer_stack_record *stack)
@@ -107,7 +109,7 @@ static int write_event(void *ctx, void *data, size_t size)
 
 static int print_sample(pid_t pid, const struct syscall_interval *delta)
 {
-	char line[8192];
+	char line[32768];
 	time_t timestamp = time(NULL);
 
 	if (timestamp == (time_t)-1) {
@@ -154,9 +156,45 @@ struct target {
 	struct observer_bpf *skel;
 	struct ring_buffer *ring;
 	const struct bpf_map *active, *idle;
+	struct io_table previous_io;
 	struct syscall_stats prev;
 	__u64 previous_ns;
 };
+
+/* These native calls return byte counts, unlike sendmmsg and recvmmsg. */
+static const __u8 io_kinds[SYSCALL_NR_LIMIT] = {
+	[SYS_read] = IO_READ, [SYS_readv] = IO_READ, [SYS_pread64] = IO_READ,
+	[SYS_preadv] = IO_READ, [SYS_preadv2] = IO_READ,
+	[SYS_recvfrom] = IO_READ, [SYS_recvmsg] = IO_READ,
+	[SYS_write] = IO_WRITE, [SYS_writev] = IO_WRITE, [SYS_pwrite64] = IO_WRITE,
+	[SYS_pwritev] = IO_WRITE, [SYS_pwritev2] = IO_WRITE,
+	[SYS_sendto] = IO_WRITE, [SYS_sendmsg] = IO_WRITE,
+};
+
+/* Keys are never removed, so a descriptor retains one cumulative baseline. */
+static int read_descriptors(struct target *target, struct io_table *interval,
+			    struct transfer_counts *slots, int cpus)
+{
+	const struct bpf_map *map = target->skel->maps.transfers;
+	int fd, last, err;
+	const int *cursor = NULL;
+
+	while (!(err = bpf_map__get_next_key(map, cursor, &fd, sizeof(fd)))) {
+		struct transfer_counts total = {0};
+
+		err = bpf_map__lookup_elem(map, &fd, sizeof(fd), slots,
+					   (size_t)cpus * sizeof(*slots), 0);
+		if (err)
+			return err;
+		for (int i = 0; i < cpus; i++)
+			io_add(&total, &slots[i]);
+		if (io_update(&target->previous_io, interval, fd, total))
+			return -EOVERFLOW;
+		last = fd;
+		cursor = &last;
+	}
+	return err == -ENOENT ? 0 : err;
+}
 
 static int attach_target(struct target *target, FILE *events)
 {
@@ -168,6 +206,9 @@ static int attach_target(struct target *target, FILE *events)
 		fprintf(stderr, "Failed to open BPF object\n");
 		return -1;
 	}
+	skel->rodata->want_io = show_io;
+	if (show_io)
+		memcpy(skel->rodata->io_direction, io_kinds, sizeof(io_kinds));
 	skel->rodata->target_tgid = target->pid;
 	skel->rodata->want_stacks = capture_stacks;
 	skel->rodata->threshold_ns = (__u64)alert_us * 1000;
@@ -252,7 +293,8 @@ static int read_rss(const struct observer_bpf *skel, struct syscall_interval *de
 
 static int sample_target(struct target *target, struct syscall_stats *values,
 			 struct syscall_metrics *syscall_values, int num_cpus,
-			 FILE *events, int show_timing, int tag_timing)
+			 FILE *events, int show_timing, int tag_timing,
+			 struct transfer_counts *io_slots)
 {
 	struct observer_bpf *skel = target->skel;
 	struct ring_buffer *ring = target->ring;
@@ -263,6 +305,7 @@ static int sample_target(struct target *target, struct syscall_stats *values,
 	int next_map_fd = bpf_map__fd(target->idle);
 	__u64 now_ns;
 	struct syscall_stats cur;
+	struct io_table io = {0};
 	struct syscall_interval delta;
 
 	/* The map swap waits for BPF writers to leave the old map. */
@@ -315,6 +358,14 @@ static int sample_target(struct target *target, struct syscall_stats *values,
 		perror("read RSS iterator");
 		return -1;
 	}
+	if (show_io) {
+		err = read_descriptors(target, &io, io_slots, num_cpus);
+		if (err) {
+			fprintf(stderr, "Read descriptor counters: %s\n", strerror(-err));
+			return -1;
+		}
+		delta.io = &io;
+	}
 	delta.show_faults = show_faults;
 	if (print_sample(target->pid, &delta))
 		return -1;
@@ -334,6 +385,7 @@ int main(int argc, char **argv)
 {
 	const struct sigaction action = {.sa_handler = on_signal};
 	struct target targets[MAX_TARGETS] = {0};
+	struct transfer_counts *io_slots = NULL;
 	struct syscall_stats *values = NULL;
 	struct syscall_metrics *syscall_values = NULL;
 	struct timespec deadline;
@@ -349,7 +401,7 @@ int main(int argc, char **argv)
 	FILE *events = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "FRsi:d:o:l:e:a:qvh")) != -1) {
+	while ((opt = getopt(argc, argv, "FRsIi:d:o:l:e:a:qvh")) != -1) {
 		switch (opt) {
 		case 'F':
 			show_faults = 1;
@@ -359,6 +411,9 @@ int main(int argc, char **argv)
 			break;
 		case 's':
 			capture_stacks = 1;
+			break;
+		case 'I':
+			show_io = 1;
 			break;
 		case 'a':
 			if (parse_positive(optarg, &alert_us))
@@ -442,7 +497,9 @@ int main(int argc, char **argv)
 
 	values = calloc((size_t)num_cpus, sizeof(*values));
 	syscall_values = calloc((size_t)num_cpus, sizeof(*syscall_values));
-	if (!values || !syscall_values) {
+	if (show_io)
+		io_slots = calloc((size_t)num_cpus, sizeof(*io_slots));
+	if (!values || !syscall_values || (show_io && !io_slots)) {
 		perror("calloc");
 		goto out;
 	}
@@ -487,7 +544,8 @@ int main(int argc, char **argv)
 
 		for (int i = 0; i < count && !stopping; i++) {
 			if (sample_target(&targets[i], values, syscall_values,
-					  num_cpus, events, show_timing, count > 1))
+					  num_cpus, events, show_timing, count > 1,
+					  io_slots))
 				goto out;
 		}
 		if (remaining > 0)
@@ -504,6 +562,7 @@ out:
 		perror("close event stream");
 		ret = 1;
 	}
+	free(io_slots);
 	free(syscall_values);
 	free(values);
 	if (output && fclose(stdout)) {
@@ -513,7 +572,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-F] [-R] [-s] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
+	fprintf(stderr, "Usage: %s [-F] [-R] [-s] [-I] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
 			"User stacks (-s) require -a and -e.\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;

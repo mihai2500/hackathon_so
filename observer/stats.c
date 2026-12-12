@@ -32,6 +32,46 @@ const char *syscall_name(__u32 id)
 	return id < SYSCALL_NR_LIMIT && names[id] ? names[id] : "unknown";
 }
 
+void io_add(struct transfer_counts *total, const struct transfer_counts *part)
+{
+	total->read_bytes += part->read_bytes;
+	total->write_bytes += part->write_bytes;
+	total->reads += part->reads;
+	total->writes += part->writes;
+	total->errors += part->errors;
+}
+
+static struct transfer_counts io_difference(struct transfer_counts cur,
+					   struct transfer_counts prev)
+{
+	cur.read_bytes -= prev.read_bytes;
+	cur.write_bytes -= prev.write_bytes;
+	cur.reads -= prev.reads;
+	cur.writes -= prev.writes;
+	cur.errors -= prev.errors;
+	return cur;
+}
+
+int io_update(struct io_table *previous, struct io_table *interval, int fd,
+	      struct transfer_counts total)
+{
+	size_t i = 0;
+	struct descriptor_io item = {.fd = fd, .counts = total};
+
+	while (i < previous->used && previous->entries[i].fd != fd)
+		i++;
+	if (i >= IO_FD_LIMIT || interval->used >= IO_FD_LIMIT)
+		return -1;
+	if (i == previous->used)
+		previous->used++;
+	else
+		item.counts = io_difference(total, previous->entries[i].counts);
+	previous->entries[i] = (struct descriptor_io){.fd = fd, .counts = total};
+	if (item.counts.reads || item.counts.writes)
+		interval->entries[interval->used++] = item;
+	return 0;
+}
+
 struct syscall_stats stats_sum(const struct syscall_stats *values,
 			       int num_cpus, __s64 now_ns)
 {
@@ -49,6 +89,10 @@ struct syscall_stats stats_sum(const struct syscall_stats *values,
 		total.scheduler.switches += s->scheduler.switches;
 		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 			total.duration_hist[b] += s->duration_hist[b];
+		io_add(&total.io, &s->io);
+		total.io_ungrouped += s->io_ungrouped;
+		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+			total.io_latency.hist[b] += s->io_latency.hist[b];
 		total.faults.minor += s->faults.minor;
 		total.faults.major += s->faults.major;
 		total.faults.missed += s->faults.missed;
@@ -85,6 +129,12 @@ struct syscall_interval stats_delta(const struct syscall_stats *current,
 			current->duration_hist[b] - previous->duration_hist[b];
 		delta.syscall_count += delta.stats.duration_hist[b];
 	}
+	delta.elapsed_ns = elapsed_ns;
+	delta.stats.io = io_difference(current->io, previous->io);
+	delta.stats.io_ungrouped = current->io_ungrouped - previous->io_ungrouped;
+	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		delta.stats.io_latency.hist[b] =
+			current->io_latency.hist[b] - previous->io_latency.hist[b];
 	delta.stats.faults.minor = current->faults.minor - previous->faults.minor;
 	delta.stats.faults.major = current->faults.major - previous->faults.major;
 	delta.stats.faults.missed = current->faults.missed - previous->faults.missed;
@@ -254,6 +304,47 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 			return -1;
 		buf += len;
 		size -= len;
+	}
+	if (delta->io) {
+		const struct transfer_counts *io = &s->io;
+		const __u64 *h = s->io_latency.hist;
+		double seconds = delta->elapsed_ns / 1e9;
+
+		if (seconds <= 0 || delta->io->used > IO_FD_LIMIT)
+			return -1;
+		len = snprintf(buf, size,
+			       ",\"read_bytes\":%llu,\"write_bytes\":%llu,"
+			       "\"read_operations\":%llu,\"write_operations\":%llu,"
+			       "\"io_errors\":%llu,\"io_ungrouped\":%llu,"
+			       "\"io_duration_histogram_us\":[%llu,%llu,%llu,%llu,%llu],"
+			       "\"io_bytes_per_second\":%.3f,\"io_ops_per_second\":%.3f,"
+			       "\"io_by_fd\":[",
+			       io->read_bytes, io->write_bytes, io->reads, io->writes,
+			       io->errors, s->io_ungrouped, h[0], h[1], h[2], h[3], h[4],
+			       ((double)io->read_bytes + io->write_bytes) / seconds,
+			       ((double)io->reads + io->writes) / seconds);
+		if (len < 0 || (size_t)len >= size)
+			return -1;
+		buf += len;
+		size -= len;
+		for (size_t i = 0; i < delta->io->used; i++) {
+			const struct descriptor_io *fd = &delta->io->entries[i];
+
+			io = &fd->counts;
+			len = snprintf(buf, size,
+				       "%s{\"fd\":%d,\"read_bytes\":%llu,\"write_bytes\":%llu,"
+				       "\"reads\":%llu,\"writes\":%llu,\"errors\":%llu}",
+				       i ? "," : "", fd->fd, io->read_bytes, io->write_bytes,
+				       io->reads, io->writes, io->errors);
+			if (len < 0 || (size_t)len >= size)
+				return -1;
+			buf += len;
+			size -= len;
+		}
+		if (!size)
+			return -1;
+		*buf++ = ']';
+		size--;
 	}
 	if (size < 3)
 		return -1;

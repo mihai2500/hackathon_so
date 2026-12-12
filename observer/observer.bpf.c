@@ -12,6 +12,8 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 const volatile __u32 target_tgid;
 volatile __u64 observation_start_ns;
 const volatile __u32 stream_events;
+const volatile __u8 io_direction[SYSCALL_NR_LIMIT];
+const volatile __u32 want_io;
 const volatile __u32 want_stacks;
 const volatile __u64 threshold_ns;
 
@@ -300,6 +302,60 @@ static __always_inline void emit_event(__u32 kind, __u32 tid, __u32 nr,
 	bpf_ringbuf_submit(event, 0);
 }
 
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+	__uint(max_entries, IO_FD_LIMIT);
+	__type(key, __s32);
+	__type(value, struct transfer_counts);
+} transfers SEC(".maps");
+
+static __always_inline void count_io(struct transfer_counts *counts,
+				     __u8 kind, long result)
+{
+	if (kind == IO_READ) {
+		counts->reads++;
+		if (result > 0)
+			counts->read_bytes += result;
+	} else {
+		counts->writes++;
+		if (result > 0)
+			counts->write_bytes += result;
+	}
+	if (result < 0)
+		counts->errors++;
+}
+
+static __always_inline void record_io(struct syscall_stats *cpu,
+				      const struct syscall_start_record *start,
+				      long result, __u64 ns)
+{
+	struct transfer_counts *fd;
+	__u32 nr = start->syscall_nr;
+	__u8 kind;
+
+	if (nr >= SYSCALL_NR_LIMIT)
+		return;
+	/* A reloaded syscall number needs a verifier-visible index bound. */
+	barrier_var(nr);
+	nr &= SYSCALL_NR_LIMIT - 1;
+	kind = io_direction[nr];
+	if (!kind)
+		return;
+	count_io(&cpu->io, kind, result);
+	add_duration(&cpu->io_latency, ns);
+	fd = bpf_map_lookup_elem(&transfers, &start->fd);
+	if (!fd) {
+		struct transfer_counts zero = {};
+
+		bpf_map_update_elem(&transfers, &start->fd, &zero, BPF_NOEXIST);
+		fd = bpf_map_lookup_elem(&transfers, &start->fd);
+	}
+	if (fd)
+		count_io(fd, kind, result);
+	else
+		cpu->io_ungrouped++;
+}
+
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(struct trace_event_raw_sys_enter *ctx)
 {
@@ -314,6 +370,8 @@ int on_sys_enter(struct trace_event_raw_sys_enter *ctx)
 	start.start_ns = bpf_ktime_get_ns();
 	if (threshold_ns)
 		start.run_delay_ns = run_delay();
+	if (want_io)
+		start.fd = (__s32)ctx->args[0];
 	nr = ctx->id;
 	if (nr >= 0 && nr < SYSCALL_NR_LIMIT)
 		start.syscall_nr = nr;
@@ -394,6 +452,8 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	if (!cpu_stats)
 		return 0;
 
+	if (want_io)
+		record_io(cpu_stats, &start, ctx->ret, duration_ns);
 	bucket = duration_bucket(duration_ns);
 	if (bucket < SYSCALL_HIST_BUCKETS)
 		cpu_stats->duration_hist[bucket]++;

@@ -138,6 +138,24 @@ int main(void)
 	CHECK(stats_format_json(line, sizeof(line), 1, 42, &fd) == 0);
 	CHECK(strstr(line, "\"rss_bytes\":4294967296"));
 
+	struct io_table prev_io = {0}, interval = {0};
+	struct transfer_counts counts = {.reads = 1, .read_bytes = 12};
+
+	CHECK(io_update(&prev_io, &interval, 81, counts) == 0);
+	interval.used = 0;
+	CHECK(io_update(&prev_io, &interval, 81, counts) == 0);
+	CHECK(interval.used == 0);
+	counts.reads++;
+	counts.read_bytes += 4;
+	CHECK(io_update(&prev_io, &interval, 81, counts) == 0);
+	CHECK(interval.used == 1 && interval.entries[0].counts.read_bytes == 4);
+	fd.io = &interval;
+	fd.stats.io = interval.entries[0].counts;
+	fd.elapsed_ns = 2000000000;
+	CHECK(stats_format_json(line, sizeof(line), 1, 42, &fd) == 0);
+	CHECK(strstr(line, "\"io_bytes_per_second\":2.000,\"io_ops_per_second\":0.500"));
+	CHECK(stats_format_json(line, strlen(line), 1, 42, &fd) == -1);
+
 	CHECK(test_scheduler() == 0);
 	CHECK(total.errors == 5);
 	CHECK(total.unmatched_exits == 11);

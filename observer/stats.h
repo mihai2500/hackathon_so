@@ -20,10 +20,26 @@ struct syscall_top {
 	size_t count;
 };
 
+struct descriptor_io {
+	int fd;
+	struct transfer_counts counts;
+};
+
+struct io_table {
+	size_t used;
+	struct descriptor_io entries[IO_FD_LIMIT];
+};
+
+void io_add(struct transfer_counts *total, const struct transfer_counts *part);
+int io_update(struct io_table *previous, struct io_table *interval, int fd,
+	      struct transfer_counts total);
+
 struct syscall_interval {
 	struct syscall_stats stats;
 	__u64 syscall_count;
 	double cpu_percent;
+	const struct io_table *io;
+	__u64 elapsed_ns;
 	int show_rss;
 	int rss_available;
 	__u64 rss_bytes;

@@ -247,6 +247,59 @@ def check_stacks(folder):
     print("Sleep stack frames", len(sleep["ips"]))
 
 
+def check_io():
+    _, out, _ = controlled(["-I", "-d", 2], """
+r, w = os.pipe()
+os.dup2(r, 100)
+os.dup2(w, 101)
+os.writev(101, [b"abc", b"defg"])
+os.close(101)
+os.close(w)
+assert os.read(100, 1024) == b"abcdefg"
+assert os.read(100, 1024) == b""
+try:
+    os.write(101, b"fail")
+except OSError:
+    pass
+""")
+    active, idle = map(json.loads, out.splitlines())
+    by_fd = {item["fd"]: item for item in active["io_by_fd"]}
+    assert by_fd[100]["read_bytes"] == 7 and by_fd[100]["reads"] == 2
+    assert by_fd[101]["write_bytes"] == 7 and by_fd[101]["writes"] == 2
+    assert by_fd[101]["errors"] == 1 and active["io_errors"] >= 1
+    assert active["read_operations"] + active["write_operations"] == sum(
+        active["io_duration_histogram_us"])
+    assert not idle["io_by_fd"] and not idle["io_bytes_per_second"]
+    print("Pipe descriptors", by_fd[100], by_fd[101])
+
+
+def check_io_capacity(folder):
+    events = folder / "combined.json"
+    code = """
+import socket
+left, right = socket.socketpair()
+os.dup2(left.fileno(), 201)
+os.dup2(right.fileno(), 202)
+os.write(201, b"socket")
+os.read(202, 128)
+handle = os.open(os.devnull, os.O_WRONLY)
+for fd in range(300, 380):
+    os.dup2(handle, fd)
+    os.write(fd, b"x")
+time.sleep(0.04)
+"""
+    _, out, _ = controlled(["-I", "-F", "-R", "-s", "-e", events,
+                            "-a", 20000, "-d", 1], code)
+    row = json.loads(out)
+    fds = {entry["fd"]: entry for entry in row["io_by_fd"]}
+    assert len(fds) == 64 and row["io_ungrouped"] >= 16
+    assert row["write_bytes"] >= 86 and row["io_bytes_per_second"] > 0
+    assert fds[201]["write_bytes"] == fds[202]["read_bytes"] == 6
+    grouped = sum(fd["reads"] + fd["writes"] for fd in fds.values())
+    assert grouped + row["io_ungrouped"] == sum(row["io_duration_histogram_us"])
+    print("Combined modes, grouped FDs", len(fds), "ungrouped", row["io_ungrouped"])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -260,3 +313,5 @@ if __name__ == "__main__":
         check_faults()
         check_rss()
         check_stacks(Path(tmp))
+        check_io()
+        check_io_capacity(Path(tmp))

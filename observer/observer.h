@@ -35,7 +35,7 @@ struct syscall_start_record {
 	__u64 run_delay_ns;
 	__u64 start_ns;
 	__u32 syscall_nr;
-	__u32 reserved;
+	__s32 fd;
 };
 
 struct syscall_metrics {
@@ -82,7 +82,21 @@ struct fault_stats {
 	__u64 missed;
 };
 
+#define IO_FD_LIMIT 64
+enum transfer_kind { IO_NONE, IO_READ, IO_WRITE };
+
+struct transfer_counts {
+	__u64 read_bytes;
+	__u64 write_bytes;
+	__u64 reads;
+	__u64 writes;
+	__u64 errors;
+};
+
 struct syscall_stats {
+	struct transfer_counts io;
+	struct duration_stats io_latency;
+	__u64 io_ungrouped;
 	struct fault_stats faults;
 	struct duration_stats runnable;
 	struct duration_stats off_cpu;

@@ -13,6 +13,60 @@
 		}                                                         \
 	} while (0)
 
+static int test_scheduler(void)
+{
+	struct syscall_stats slots[2] = {0};
+	struct syscall_stats prev = {0}, cur;
+	struct syscall_interval delta;
+	char line[512];
+
+	/* A short burst spans the first boundary and ends on the second. */
+	scheduler_switch(&slots[0].scheduler, 0, 1, 1750000, 1000000);
+	cur = stats_sum(slots, 2, 2000000);
+	delta = stats_delta(&cur, &prev, 1000000);
+	CHECK(delta.cpu_percent == 25.0);
+	CHECK(delta.stats.scheduler.switches == 0);
+	CHECK(cur.scheduler.balance_ns == 250000);
+	prev = cur;
+	scheduler_switch(&slots[0].scheduler, 1, 0, 2250000, 1000000);
+	cur = stats_sum(slots, 2, 2500000);
+	delta = stats_delta(&cur, &prev, 500000);
+	CHECK(delta.cpu_percent == 50.0);
+	CHECK(delta.stats.scheduler.switches == 1);
+	CHECK(stats_format_json(line, sizeof(line), 1, 42, &delta) == 0);
+	CHECK(strstr(line, "\"cpu_time_ms\":0.500000,\"cpu_percent\":50.000000,"
+			   "\"context_switches\":1}\n"));
+
+	prev = cur;
+	cur = stats_sum(slots, 2, 3000000);
+	delta = stats_delta(&cur, &prev, 500000);
+	CHECK(delta.cpu_percent == 0 && delta.stats.scheduler.switches == 0);
+	CHECK(cur.scheduler.balance_ns == 500000);
+
+	/* Two open slices, then another sample without any switch. */
+	scheduler_switch(&slots[0].scheduler, 0, 1, 3000000, 1000000);
+	scheduler_switch(&slots[1].scheduler, 0, 1, 3500000, 1000000);
+	prev = cur;
+	cur = stats_sum(slots, 2, 4000000);
+	delta = stats_delta(&cur, &prev, 1000000);
+	CHECK(delta.cpu_percent == 150.0);
+	prev = cur;
+	cur = stats_sum(slots, 2, 5000000);
+	delta = stats_delta(&cur, &prev, 1000000);
+	CHECK(delta.cpu_percent == 200.0 && delta.stats.scheduler.switches == 0);
+	CHECK(cur.scheduler.balance_ns == 4000000);
+
+	/* Both slots closed just before the previous clock read. */
+	prev = cur;
+	scheduler_switch(&slots[0].scheduler, 1, 0, 4999999, 1000000);
+	scheduler_switch(&slots[1].scheduler, 1, 0, 4999999, 1000000);
+	cur = stats_sum(slots, 2, 6000000);
+	delta = stats_delta(&cur, &prev, 1000000);
+	CHECK(delta.cpu_percent == 0 && delta.stats.scheduler.switches == 2);
+	CHECK(delta.stats.scheduler.balance_ns == 4000000);
+	return 0;
+}
+
 int main(void)
 {
 	const struct syscall_stats values[] = {
@@ -32,8 +86,8 @@ int main(void)
 		.unmatched_exits = 8,
 		.start_failures = 9,
 	};
-	const struct syscall_stats total = stats_sum(values, 3);
-	struct syscall_interval delta = stats_delta(&total, &previous);
+	const struct syscall_stats total = stats_sum(values, 3, 1000);
+	struct syscall_interval delta = stats_delta(&total, &previous, 1000);
 	__u64 count = 0;
 	char line[512];
 	char expected[512];
@@ -48,6 +102,7 @@ int main(void)
 	scheduler_switch(&cpu, 1, 0, 300, 100);
 	CHECK(cpu.balance_ns == 150 && cpu.switches == 3);
 
+	CHECK(test_scheduler() == 0);
 	CHECK(total.errors == 5);
 	CHECK(total.unmatched_exits == 11);
 	CHECK(total.start_failures == 13);
@@ -67,7 +122,8 @@ int main(void)
 		     "\"syscall_count\":15,\"syscall_errors\":2,"
 		     "\"unmatched_exits\":3,\"start_failures\":4,"
 		     "\"syscall_duration_histogram\":[1,2,3,4,5],"
-		     "\"top_syscalls\":[]}\n") == 0);
+		     "\"top_syscalls\":[],\"cpu_time_ms\":0.000000,"
+		     "\"cpu_percent\":0.000000,\"context_switches\":0}\n") == 0);
 	CHECK(stats_format_json(line, 8, 1700000000, 42, &delta) == -1);
 
 	const struct syscall_metrics per_cpu[] = {
@@ -103,7 +159,7 @@ int main(void)
 		 "{\"name\":\"write\",\"id\":%d,\"count\":1,"
 		 "\"total_us\":7,\"max_us\":7,\"errors\":0},"
 		 "{\"name\":\"unknown\",\"id\":%d,\"count\":1,"
-		 "\"total_us\":0,\"max_us\":0,\"errors\":0}]}\n",
+		 "\"total_us\":0,\"max_us\":0,\"errors\":0}],",
 		 SYS_read, SYS_write, SYSCALL_NR_LIMIT - 1);
 	CHECK(strstr(line, expected));
 	CHECK(stats_format_json(line, strlen(line), 1700000000, 42, &delta) == -1);
@@ -115,8 +171,8 @@ int main(void)
 	CHECK(delta.top.entries[3].id == SYS_getpid);
 	CHECK(delta.top.entries[4].id == SYS_gettid);
 
-	const struct syscall_stats quiet = stats_sum(values, 3);
-	delta = stats_delta(&quiet, &total);
+	const struct syscall_stats quiet = stats_sum(values, 3, 1000);
+	delta = stats_delta(&quiet, &total, 1000);
 	CHECK(delta.syscall_count == 0);
 	CHECK(delta.stats.errors == 0);
 	CHECK(delta.stats.unmatched_exits == 0);

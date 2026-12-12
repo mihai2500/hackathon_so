@@ -23,13 +23,15 @@ struct syscall_top {
 struct syscall_interval {
 	struct syscall_stats stats;
 	__u64 syscall_count;
+	double cpu_percent;
 	struct syscall_top top;
 };
 
 struct syscall_stats stats_sum(const struct syscall_stats *values,
-			       int num_cpus);
+			       int num_cpus, __s64 now_ns);
 struct syscall_interval stats_delta(const struct syscall_stats *current,
-				    const struct syscall_stats *previous);
+				    const struct syscall_stats *previous,
+				    __u64 elapsed_ns);
 struct syscall_metrics syscall_metrics_sum(const struct syscall_metrics *values,
 					   int num_cpus);
 void stats_top_add(struct syscall_top *top, __u32 id,

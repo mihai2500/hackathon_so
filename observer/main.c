@@ -22,6 +22,11 @@ static void on_signal(int sign)
 	stopping = 1;
 }
 
+static __u64 monotonic_ns(const struct timespec *ts)
+{
+	return (__u64)ts->tv_sec * 1000000000ULL + ts->tv_nsec;
+}
+
 static int parse_pid(const char *str, pid_t *pid)
 {
 	char *end;
@@ -87,7 +92,9 @@ int main(int argc, char **argv)
 	struct syscall_metrics *syscall_values = NULL;
 	struct observer_bpf *skel = NULL;
 	const struct bpf_map *active_metrics, *idle_metrics;
-	struct timespec deadline;
+	struct timespec deadline, sampled;
+	__u64 previous_ns;
+	const int show_timing = getenv("OBSERVER_TIMING") != NULL;
 	int ret = 1;
 	int num_cpus;
 	pid_t pid;
@@ -144,11 +151,14 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
+	previous_ns = monotonic_ns(&deadline);
+	skel->bss->observation_start_ns = previous_ns;
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 
 	while (!stopping) {
 		const struct bpf_map *completed = active_metrics;
 		int next_map_fd = bpf_map__fd(idle_metrics);
+		__u64 now_ns;
 		struct syscall_stats cur;
 		struct syscall_interval delta;
 
@@ -182,12 +192,18 @@ int main(int argc, char **argv)
 		if (err) {
 			if (err == -EINTR && stopping)
 				break;
-			fprintf(stderr, "Failed to read stats: %s\n",
+			fprintf(stderr, "Failed to read syscall and scheduler stats: %s\n",
 				strerror(-err));
 			goto out;
 		}
-		cur = stats_sum(values, num_cpus);
-		delta = stats_delta(&cur, &prev);
+		if (clock_gettime(CLOCK_MONOTONIC, &sampled)) {
+			perror("clock_gettime");
+			goto out;
+		}
+		now_ns = monotonic_ns(&sampled);
+		cur = stats_sum(values, num_cpus, now_ns);
+		delta = stats_delta(&cur, &prev, now_ns - previous_ns);
+		cur.scheduler.balance_ns = delta.stats.scheduler.balance_ns;
 		err = read_syscall_top(completed, syscall_values, num_cpus, &delta.top);
 		if (err) {
 			if (err == -EINTR && stopping)
@@ -198,6 +214,11 @@ int main(int argc, char **argv)
 		}
 		if (print_sample(pid, &delta))
 			goto out;
+		if (show_timing)
+			fprintf(stderr, "elapsed_ns=%llu cpu_delta_ns=%lld\n",
+				now_ns - previous_ns,
+				cur.scheduler.balance_ns - prev.scheduler.balance_ns);
+		previous_ns = now_ns;
 		prev = cur;
 	}
 	ret = 0;

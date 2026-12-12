@@ -48,6 +48,9 @@ struct syscall_stats stats_sum(const struct syscall_stats *values,
 		total.scheduler.switches += s->scheduler.switches;
 		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 			total.duration_hist[b] += s->duration_hist[b];
+		total.runnable.total_ns += s->runnable.total_ns;
+		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+			total.runnable.hist[b] += s->runnable.hist[b];
 		total.errors += s->errors;
 		total.cpu_migrations += s->cpu_migrations;
 		total.event_drops += s->event_drops;
@@ -70,6 +73,11 @@ struct syscall_interval stats_delta(const struct syscall_stats *current,
 			current->duration_hist[b] - previous->duration_hist[b];
 		delta.syscall_count += delta.stats.duration_hist[b];
 	}
+	delta.stats.runnable.total_ns =
+		current->runnable.total_ns - previous->runnable.total_ns;
+	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		delta.stats.runnable.hist[b] =
+			current->runnable.hist[b] - previous->runnable.hist[b];
 	delta.stats.errors = current->errors - previous->errors;
 	delta.stats.cpu_migrations = current->cpu_migrations - previous->cpu_migrations;
 	delta.stats.event_drops = current->event_drops - previous->event_drops;
@@ -172,10 +180,15 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		       "],\"cpu_time_ms\":%.6f,\"cpu_percent\":%.6f,"
 		       "\"cpu_migrations\":%llu,"
 		       "\"event_drops\":%llu,"
+		       "\"runnable_delay_ms\":%.6f,"
+		       "\"runnable_delay_histogram_us\":[%llu,%llu,%llu,%llu,%llu],"
 		       "\"context_switches\":%llu}\n",
 		       s->scheduler.balance_ns / 1000000.0, delta->cpu_percent,
 		       s->cpu_migrations,
 		       s->event_drops,
+		       s->runnable.total_ns / 1000000.0,
+		       s->runnable.hist[0], s->runnable.hist[1], s->runnable.hist[2],
+		       s->runnable.hist[3], s->runnable.hist[4],
 		       s->scheduler.switches);
 	return len < 0 || (size_t)len >= size ? -1 : 0;
 }

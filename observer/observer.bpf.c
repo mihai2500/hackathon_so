@@ -94,6 +94,48 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 	return 4;
 }
 
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u32);
+	__type(value, __u64);
+} ready_since SEC(".maps");
+
+static __always_inline void add_duration(struct duration_stats *stats, __u64 ns)
+{
+	__u32 bucket = duration_bucket(ns);
+
+	if (bucket < SYSCALL_HIST_BUCKETS) {
+		stats->total_ns += ns;
+		stats->hist[bucket]++;
+	}
+}
+
+static __always_inline int record_ready(struct task_struct *task)
+{
+	if (observation_start_ns && BPF_CORE_READ(task, tgid) == target_tgid) {
+		__u32 tid = BPF_CORE_READ(task, pid);
+		__u64 now = bpf_ktime_get_ns();
+
+		bpf_map_update_elem(&ready_since, &tid, &now, BPF_ANY);
+	}
+	return 0;
+}
+
+SEC("tp_btf/sched_wakeup")
+int BPF_PROG(on_wakeup, struct task_struct *task)
+{
+	(void)ctx;
+	return record_ready(task);
+}
+
+SEC("tp_btf/sched_wakeup_new")
+int BPF_PROG(on_wakeup_new, struct task_struct *task)
+{
+	(void)ctx;
+	return record_ready(task);
+}
+
 static __always_inline void record_syscall(__u32 nr, __u64 duration_ns,
 					   bool failed)
 {
@@ -246,6 +288,9 @@ int on_thread_exit(void *ctx)
 	(void)ctx;
 	if (is_target(pid_tgid)) {
 		bpf_map_delete_elem(&syscall_start, &pid_tgid);
+		__u32 tid = (__u32)pid_tgid;
+
+		bpf_map_delete_elem(&ready_since, &tid);
 		emit_event(EVENT_THREAD_EXIT, (__u32)pid_tgid, 0,
 			   bpf_ktime_get_ns(), 0, 0);
 	}
@@ -260,9 +305,9 @@ int BPF_PROG(on_sched_switch, bool preempt, struct task_struct *prev,
 	struct syscall_stats *cpu;
 	bool outgoing, incoming;
 
+	__u64 now;
+
 	(void)ctx;
-	(void)preempt;
-	(void)prev_state;
 	if (!start)
 		return 0;
 	outgoing = BPF_CORE_READ(prev, tgid) == target_tgid;
@@ -271,9 +316,27 @@ int BPF_PROG(on_sched_switch, bool preempt, struct task_struct *prev,
 		return 0;
 
 	cpu = this_cpu_stats();
-	if (cpu)
-		scheduler_switch(&cpu->scheduler, outgoing, incoming,
-				 bpf_ktime_get_ns(), start);
+	if (!cpu)
+		return 0;
+	now = bpf_ktime_get_ns();
+	scheduler_switch(&cpu->scheduler, outgoing, incoming, now, start);
+	if (outgoing && (preempt || prev_state == 0)) {
+		__u32 tid = BPF_CORE_READ(prev, pid);
+
+		bpf_map_update_elem(&ready_since, &tid, &now, BPF_ANY);
+	}
+	if (incoming) {
+		__u32 tid = BPF_CORE_READ(next, pid);
+		__u64 *ready = bpf_map_lookup_elem(&ready_since, &tid);
+
+		if (ready) {
+			__u64 queued = *ready;
+
+			bpf_map_delete_elem(&ready_since, &tid);
+			if (queued <= now)
+				add_duration(&cpu->runnable, now - queued);
+		}
+	}
 	return 0;
 }
 

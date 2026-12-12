@@ -18,7 +18,7 @@ static int test_scheduler(void)
 	struct syscall_stats slots[2] = {0};
 	struct syscall_stats prev = {0}, cur;
 	struct syscall_interval delta;
-	char line[512];
+	char line[2048];
 
 	/* A short burst spans the first boundary and ends on the second. */
 	scheduler_switch(&slots[0].scheduler, 0, 1, 1750000, 1000000);
@@ -37,6 +37,8 @@ static int test_scheduler(void)
 	CHECK(strstr(line, "\"cpu_time_ms\":0.500000,\"cpu_percent\":50.000000,"
 			   "\"cpu_migrations\":0,"
 			   "\"event_drops\":0,"
+			   "\"runnable_delay_ms\":0.000000,"
+			   "\"runnable_delay_histogram_us\":[0,0,0,0,0],"
 			   "\"context_switches\":1}\n"));
 
 	prev = cur;
@@ -73,6 +75,7 @@ int main(void)
 {
 	const struct syscall_stats values[] = {
 		{.duration_hist = {1, 2, 3, 4, 5},
+		 .runnable = {.total_ns = 1200000, .hist = {0, 0, 0, 1, 0}},
 		 .cpu_migrations = 7,
 		 .event_drops = 7,
 		 .errors = 3,
@@ -95,8 +98,8 @@ int main(void)
 	const struct syscall_stats total = stats_sum(values, 3, 1000);
 	struct syscall_interval delta = stats_delta(&total, &previous, 1000);
 	__u64 count = 0;
-	char line[512];
-	char expected[512];
+	char line[2048];
+	char expected[2048];
 
 	struct scheduler_stats cpu = {0};
 
@@ -132,7 +135,9 @@ int main(void)
 		     "\"syscall_duration_histogram\":[1,2,3,4,5],"
 		     "\"top_syscalls\":[],\"cpu_time_ms\":0.000000,"
 		     "\"cpu_percent\":0.000000,\"cpu_migrations\":5,"
-			   "\"event_drops\":5,"
+		     "\"event_drops\":5,"
+		     "\"runnable_delay_ms\":1.200000,"
+		     "\"runnable_delay_histogram_us\":[0,0,0,1,0],"
 		     "\"context_switches\":0}\n") == 0);
 	CHECK(stats_format_json(line, 8, 1700000000, 42, &delta) == -1);
 
@@ -184,6 +189,8 @@ int main(void)
 	const struct syscall_stats quiet = stats_sum(values, 3, 1000);
 	delta = stats_delta(&quiet, &total, 1000);
 	CHECK(delta.syscall_count == 0);
+	CHECK(delta.stats.runnable.total_ns == 0);
+	CHECK(delta.stats.runnable.hist[3] == 0);
 	CHECK(delta.stats.cpu_migrations == 0);
 	CHECK(delta.stats.event_drops == 0);
 	CHECK(delta.stats.errors == 0);

@@ -164,6 +164,25 @@ def check_multiple(folder):
         print("Isolated targets", [r["syscall_count"] for r in rows])
 
 
+def check_contention():
+    _, out, _ = controlled(["-d", 2], """
+import hashlib,threading
+os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
+def busy():
+    hashlib.pbkdf2_hmac("sha256", b"key", b"salt", 350000)
+thread = threading.Thread(target=busy)
+thread.start()
+busy()
+thread.join()
+time.sleep(.12)
+""")
+    rows = list(map(json.loads, out.splitlines()))
+    waits = sum(sum(r["runnable_delay_histogram_us"]) for r in rows)
+    queued = sum(r["runnable_delay_ms"] for r in rows)
+    assert waits > 0 and queued > 0, rows
+    print("Runnable waits", waits, "queued ms", queued)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -173,3 +192,4 @@ if __name__ == "__main__":
         check_threads(Path(tmp))
         check_alert()
         check_multiple(Path(tmp))
+        check_contention()

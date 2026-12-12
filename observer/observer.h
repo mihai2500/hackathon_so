@@ -61,7 +61,13 @@ static inline void scheduler_switch(struct scheduler_stats *cpu, int outgoing,
 	cpu->balance_ns = balance;
 }
 
+struct duration_stats {
+	__u64 total_ns;
+	__u64 hist[SYSCALL_HIST_BUCKETS];
+};
+
 struct syscall_stats {
+	struct duration_stats runnable;
 	struct scheduler_stats scheduler;
 	/* Completed syscalls, bucketed by duration. */
 	__u64 duration_hist[SYSCALL_HIST_BUCKETS];

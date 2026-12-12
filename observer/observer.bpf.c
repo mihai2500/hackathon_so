@@ -197,3 +197,18 @@ int BPF_PROG(on_sched_switch, bool preempt, struct task_struct *prev,
 				 bpf_ktime_get_ns(), start);
 	return 0;
 }
+
+SEC("tp_btf/sched_migrate_task")
+int BPF_PROG(on_migration, struct task_struct *task, int destination)
+{
+	struct syscall_stats *cpu;
+
+	(void)ctx;
+	(void)destination;
+	if (BPF_CORE_READ(task, tgid) != target_tgid)
+		return 0;
+	cpu = this_cpu_stats();
+	if (cpu)
+		cpu->cpu_migrations++;
+	return 0;
+}

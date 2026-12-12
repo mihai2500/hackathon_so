@@ -35,6 +35,7 @@ static int test_scheduler(void)
 	CHECK(delta.stats.scheduler.switches == 1);
 	CHECK(stats_format_json(line, sizeof(line), 1, 42, &delta) == 0);
 	CHECK(strstr(line, "\"cpu_time_ms\":0.500000,\"cpu_percent\":50.000000,"
+			   "\"cpu_migrations\":0,"
 			   "\"context_switches\":1}\n"));
 
 	prev = cur;
@@ -71,6 +72,7 @@ int main(void)
 {
 	const struct syscall_stats values[] = {
 		{.duration_hist = {1, 2, 3, 4, 5},
+		 .cpu_migrations = 7,
 		 .errors = 3,
 		 .unmatched_exits = 7,
 		 .start_failures = 5},
@@ -82,6 +84,7 @@ int main(void)
 	};
 	const struct syscall_stats previous = {
 		.duration_hist = {10, 20, 30, 40, 50},
+		.cpu_migrations = 2,
 		.errors = 3,
 		.unmatched_exits = 8,
 		.start_failures = 9,
@@ -111,6 +114,7 @@ int main(void)
 		CHECK(delta.stats.duration_hist[b] == 1ULL + b);
 		count += delta.stats.duration_hist[b];
 	}
+	CHECK(delta.stats.cpu_migrations == 5);
 	CHECK(delta.stats.errors == 2);
 	CHECK(delta.stats.unmatched_exits == 3);
 	CHECK(delta.stats.start_failures == 4);
@@ -123,7 +127,8 @@ int main(void)
 		     "\"unmatched_exits\":3,\"start_failures\":4,"
 		     "\"syscall_duration_histogram\":[1,2,3,4,5],"
 		     "\"top_syscalls\":[],\"cpu_time_ms\":0.000000,"
-		     "\"cpu_percent\":0.000000,\"context_switches\":0}\n") == 0);
+		     "\"cpu_percent\":0.000000,\"cpu_migrations\":5,"
+			   "\"context_switches\":0}\n") == 0);
 	CHECK(stats_format_json(line, 8, 1700000000, 42, &delta) == -1);
 
 	const struct syscall_metrics per_cpu[] = {
@@ -174,6 +179,7 @@ int main(void)
 	const struct syscall_stats quiet = stats_sum(values, 3, 1000);
 	delta = stats_delta(&quiet, &total, 1000);
 	CHECK(delta.syscall_count == 0);
+	CHECK(delta.stats.cpu_migrations == 0);
 	CHECK(delta.stats.errors == 0);
 	CHECK(delta.stats.unmatched_exits == 0);
 	CHECK(delta.stats.start_failures == 0);

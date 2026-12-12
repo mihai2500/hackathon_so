@@ -70,7 +70,7 @@ def observe(tgid, workers):
                 print(timing, end="", file=sys.stderr)
                 row = json.loads(line)
                 wall, cpu = [int(field.split("=")[1]) for field in timing.split()]
-                assert row["pid"] == tgid and len(row) == 11
+                assert row["pid"] == tgid and row["cpu_migrations"] >= 0
                 assert row["syscall_count"] == sum(row["syscall_duration_histogram"])
                 assert isinstance(row["top_syscalls"], list)
                 assert cpu >= 0 and row["context_switches"] >= 0

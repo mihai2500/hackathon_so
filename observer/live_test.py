@@ -1,6 +1,7 @@
 """Integration checks for a privileged Linux host with bpftrace and BTF."""
 
 import json
+import os
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -70,7 +71,24 @@ def check_logging(folder):
     print("Logging passed")
 
 
+def check_migrations():
+    if len(os.sched_getaffinity(0)) < 2:
+        print("Migration test requires two allowed CPUs, skipping")
+        return
+    _, out, _ = controlled(["-d", 2], """
+a, b = sorted(os.sched_getaffinity(0))[:2]
+for cpu in (a, b, a):
+    os.sched_setaffinity(0, {cpu})
+    time.sleep(0.02)
+""")
+    rows = list(map(json.loads, out.splitlines()))
+    count = sum(r["cpu_migrations"] for r in rows)
+    assert count >= 2, rows
+    print("Migrations", count)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
         check_logging(Path(tmp))
+        check_migrations()

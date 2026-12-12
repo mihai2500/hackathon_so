@@ -130,6 +130,14 @@ int main(void)
 	CHECK(strstr(line, "\"page_faults\":2,\"minor_page_faults\":0,\"major_page_faults\":2,"));
 	CHECK(stats_format_json(line, strlen(line), 1, 42, &fd) == -1);
 
+	fd.show_rss = 1;
+	CHECK(stats_format_json(line, sizeof(line), 1, 42, &fd) == 0);
+	CHECK(strstr(line, "\"rss_bytes\":null"));
+	fd.rss_available = 1;
+	fd.rss_bytes = 4294967296ULL;
+	CHECK(stats_format_json(line, sizeof(line), 1, 42, &fd) == 0);
+	CHECK(strstr(line, "\"rss_bytes\":4294967296"));
+
 	CHECK(test_scheduler() == 0);
 	CHECK(total.errors == 5);
 	CHECK(total.unmatched_exits == 11);

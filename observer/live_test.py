@@ -209,6 +209,23 @@ for p in range(1024):
           first["page_fault_duration_histogram_us"], first["page_fault_time_ns"])
 
 
+def check_rss():
+    _, out, _ = controlled(["-R", "-F", "-d", 3], """
+import mmap
+region = mmap.mmap(-1, 32 * 1024 * 1024, flags=mmap.MAP_PRIVATE)
+for p in range(0, len(region), mmap.PAGESIZE):
+    region[p] = 1
+time.sleep(1.35)
+region.close()
+time.sleep(1.05)
+""")
+    full, released, exited = map(json.loads, out.splitlines())
+    print("RSS bytes", full["rss_bytes"], released["rss_bytes"], exited["rss_bytes"])
+    assert full["rss_bytes"] - released["rss_bytes"] > 24 * 1024 * 1024
+    assert released["rss_bytes"] > 0 and exited["rss_bytes"] is None
+    assert full["page_faults"] > 0
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -220,3 +237,4 @@ if __name__ == "__main__":
         check_multiple(Path(tmp))
         check_contention()
         check_faults()
+        check_rss()

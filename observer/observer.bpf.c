@@ -94,6 +94,30 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 	return 4;
 }
 
+/* One record per address space. The mm counters already cover all threads. */
+SEC("iter/task")
+int rss_snapshot(struct bpf_iter__task *ctx)
+{
+	struct task_struct *task = ctx->task;
+	struct mm_struct *mm;
+	__s64 anon, file, shared, pages;
+
+	if (!task || BPF_CORE_READ(task, pid) != target_tgid ||
+	    BPF_CORE_READ(task, tgid) != target_tgid)
+		return 0;
+	mm = BPF_CORE_READ(task, mm);
+	if (!mm || BPF_CORE_READ_INTO(&anon, mm, rss_stat[MM_ANONPAGES].count) ||
+	    BPF_CORE_READ_INTO(&file, mm, rss_stat[MM_FILEPAGES].count) ||
+	    BPF_CORE_READ_INTO(&shared, mm, rss_stat[MM_SHMEMPAGES].count))
+		return 0;
+
+	/* Linux batches updates locally. The global counts may briefly be negative. */
+	pages = (anon > 0 ? anon : 0) + (file > 0 ? file : 0) +
+		(shared > 0 ? shared : 0);
+	bpf_seq_write(ctx->meta->seq, &pages, sizeof(pages));
+	return 0;
+}
+
 struct wait_start {
 	__u64 off_ns;
 	__u64 ready_ns;

@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/types.h>
+#include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 
 #include "stats.h"
@@ -40,6 +41,7 @@ static int parse_positive(const char *str, int *value)
 }
 
 static int show_faults;
+static int show_rss;
 static int alert_us;
 
 static int write_event(void *ctx, void *data, size_t size)
@@ -146,6 +148,10 @@ static int attach_target(struct target *target, FILE *events)
 	skel->rodata->threshold_ns = (__u64)alert_us * 1000;
 	skel->rodata->stream_events = events != NULL;
 
+	if (!show_rss && bpf_program__set_autoload(skel->progs.rss_snapshot, false)) {
+		fprintf(stderr, "Cannot disable RSS iterator\n");
+		return -1;
+	}
 	if (!show_faults &&
 	    (bpf_program__set_autoload(skel->progs.fault_enter, false) ||
 	     bpf_program__set_autoload(skel->progs.fault_exit, false))) {
@@ -174,6 +180,48 @@ static int attach_target(struct target *target, FILE *events)
 	}
 	target->active = skel->maps.syscall_metrics_a;
 	target->idle = skel->maps.syscall_metrics_b;
+	return 0;
+}
+
+static int read_rss(const struct observer_bpf *skel, struct syscall_interval *delta)
+{
+	long page_size = sysconf(_SC_PAGESIZE);
+	__u64 pages;
+	size_t used = 0;
+	int fd;
+
+	if (page_size <= 0)
+		return -1;
+	fd = bpf_iter_create(bpf_link__fd(skel->links.rss_snapshot));
+	if (fd < 0)
+		return -1;
+	while (used < sizeof(pages)) {
+		ssize_t n = read(fd, (char *)&pages + used, sizeof(pages) - used);
+
+		if (n < 0) {
+			int saved = errno;
+
+			if (saved == EINTR && !stopping)
+				continue;
+			close(fd);
+			errno = saved;
+			return -1;
+		}
+		if (!n)
+			break;
+		used += (size_t)n;
+	}
+	if (close(fd))
+		return -1;
+	delta->show_rss = 1;
+	if (!used)
+		return 0;
+	if (used != sizeof(pages) || pages > ULLONG_MAX / (unsigned long)page_size) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	delta->rss_available = 1;
+	delta->rss_bytes = pages * (unsigned long)page_size;
 	return 0;
 }
 
@@ -236,6 +284,12 @@ static int sample_target(struct target *target, struct syscall_stats *values,
 		fprintf(stderr, "Failed to write event stream\n");
 		return -1;
 	}
+	if (show_rss && read_rss(skel, &delta)) {
+		if (errno == EINTR && stopping)
+			return 0;
+		perror("read RSS iterator");
+		return -1;
+	}
 	delta.show_faults = show_faults;
 	if (print_sample(target->pid, &delta))
 		return -1;
@@ -270,10 +324,13 @@ int main(int argc, char **argv)
 	FILE *events = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "Fi:d:o:l:e:a:qvh")) != -1) {
+	while ((opt = getopt(argc, argv, "FRi:d:o:l:e:a:qvh")) != -1) {
 		switch (opt) {
 		case 'F':
 			show_faults = 1;
+			break;
+		case 'R':
+			show_rss = 1;
 			break;
 		case 'a':
 			if (parse_positive(optarg, &alert_us))
@@ -422,7 +479,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-F] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
+	fprintf(stderr, "Usage: %s [-F] [-R] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;
 }

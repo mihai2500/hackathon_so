@@ -245,6 +245,16 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		buf += len;
 		size -= len;
 	}
+	if (delta->show_rss) {
+		if (delta->rss_available)
+			len = snprintf(buf, size, ",\"rss_bytes\":%llu", delta->rss_bytes);
+		else
+			len = snprintf(buf, size, ",\"rss_bytes\":null");
+		if (len < 0 || (size_t)len >= size)
+			return -1;
+		buf += len;
+		size -= len;
+	}
 	if (size < 3)
 		return -1;
 	memcpy(buf, "}\n", 3);

@@ -1,0 +1,14 @@
+{"timestamp":1797067633,"pid":62113,"syscall_count":845,"syscall_errors":2,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[440,4,3,397,1]}
+{"timestamp":1797067634,"pid":62113,"syscall_count":1571,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[784,6,13,768,0]}
+{"timestamp":1797067635,"pid":62113,"syscall_count":1631,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[814,6,10,801,0]}
+{"timestamp":1797067636,"pid":62113,"syscall_count":1566,"syscall_errors":1,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[781,7,1,777,0]}
+{"timestamp":1797067637,"pid":62113,"syscall_count":1553,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[777,4,0,772,0]}
+{"timestamp":1797067638,"pid":62113,"syscall_count":1572,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[787,3,2,780,0]}
+{"timestamp":1797067639,"pid":62113,"syscall_count":1525,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[760,7,3,755,0]}
+{"timestamp":1797067640,"pid":62113,"syscall_count":1583,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[787,10,4,782,0]}
+{"timestamp":1797067641,"pid":62113,"syscall_count":1548,"syscall_errors":1,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[774,6,1,767,0]}
+{"timestamp":1797067642,"pid":62113,"syscall_count":1577,"syscall_errors":1,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[788,6,3,780,0]}
+{"timestamp":1797067643,"pid":62113,"syscall_count":1614,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[804,9,14,787,0]}
+{"timestamp":1797067644,"pid":62113,"syscall_count":1574,"syscall_errors":1,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[785,8,3,778,0]}
+{"timestamp":1797067645,"pid":62113,"syscall_count":1514,"syscall_errors":1,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[756,7,0,751,0]}
+{"timestamp":1797067646,"pid":62113,"syscall_count":300,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[152,1,0,147,0]}

@@ -46,6 +46,28 @@ static int show_faults;
 static int show_rss;
 static int capture_stacks;
 static int show_io;
+static int show_disk;
+static unsigned int disk_major, disk_minor;
+
+static int parse_disk(const char *arg)
+{
+	char *end;
+	unsigned long major, minor;
+
+	if (*arg < '0' || *arg > '9')
+		return -1;
+	errno = 0;
+	major = strtoul(arg, &end, 10);
+	if (errno || major > 4095 || *end != ':' || end[1] < '0' || end[1] > '9')
+		return -1;
+	minor = strtoul(end + 1, &end, 10);
+	if (errno || *end || minor >= (1U << 20))
+		return -1;
+	disk_major = (unsigned int)major;
+	disk_minor = (unsigned int)minor;
+	return 0;
+}
+
 static int alert_us;
 
 static int write_stack(FILE *file, const struct observer_stack_record *stack)
@@ -214,6 +236,17 @@ static int attach_target(struct target *target, FILE *events)
 	skel->rodata->threshold_ns = (__u64)alert_us * 1000;
 	skel->rodata->stream_events = events != NULL;
 
+	skel->rodata->disk_major = disk_major;
+	skel->rodata->disk_minor = disk_minor;
+	if (!show_disk &&
+	    (bpf_program__set_autoload(skel->progs.on_bio_queue, false) ||
+	     bpf_program__set_autoload(skel->progs.on_bio_done, false) ||
+	     bpf_program__set_autoload(skel->progs.on_issue, false) ||
+	     bpf_program__set_autoload(skel->progs.on_requeue, false) ||
+	     bpf_program__set_autoload(skel->progs.on_complete, false))) {
+		fprintf(stderr, "Cannot disable block probes\n");
+		return -1;
+	}
 	if (!show_rss && bpf_program__set_autoload(skel->progs.rss_snapshot, false)) {
 		fprintf(stderr, "Cannot disable RSS iterator\n");
 		return -1;
@@ -366,6 +399,9 @@ static int sample_target(struct target *target, struct syscall_stats *values,
 		}
 		delta.io = &io;
 	}
+	delta.show_disk = show_disk;
+	delta.disk_major = disk_major;
+	delta.disk_minor = disk_minor;
 	delta.show_faults = show_faults;
 	if (print_sample(target->pid, &delta))
 		return -1;
@@ -401,7 +437,7 @@ int main(int argc, char **argv)
 	FILE *events = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "FRsIi:d:o:l:e:a:qvh")) != -1) {
+	while ((opt = getopt(argc, argv, "B:FRsIi:d:o:l:e:a:qvh")) != -1) {
 		switch (opt) {
 		case 'F':
 			show_faults = 1;
@@ -414,6 +450,11 @@ int main(int argc, char **argv)
 			break;
 		case 'I':
 			show_io = 1;
+			break;
+		case 'B':
+			if (parse_disk(optarg))
+				goto usage;
+			show_disk = 1;
 			break;
 		case 'a':
 			if (parse_positive(optarg, &alert_us))
@@ -572,7 +613,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-F] [-R] [-s] [-I] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
+	fprintf(stderr, "Usage: %s [-B major:minor] [-F] [-R] [-s] [-I] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
 			"User stacks (-s) require -a and -e.\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;

@@ -156,6 +156,21 @@ int main(void)
 	CHECK(strstr(line, "\"io_bytes_per_second\":2.000,\"io_ops_per_second\":0.500"));
 	CHECK(stats_format_json(line, strlen(line), 1, 42, &fd) == -1);
 
+	CHECK(!request_finished(4096, 1024));
+	CHECK(request_finished(3072, 3072));
+	CHECK(request_finished(0, 0));
+	struct syscall_stats disks[2] = {0};
+	disks[0].disk.device.hist[0] = 4;
+	disks[1].disk.device.hist[1] = 7;
+	disks[1].disk.target.hist[1] = 2;
+	struct syscall_stats disk_sum = stats_sum(disks, 2, 0);
+	fd = stats_delta(&disk_sum, &disks[0], 1);
+	fd.show_disk = 1;
+	fd.disk_major = 8;
+	CHECK(stats_format_json(line, sizeof(line), 1, 42, &fd) == 0);
+	CHECK(strstr(line, "\"block_io_requests\":2,"));
+	CHECK(strstr(line, "\"id\":\"8:0\",\"requests\":7,"));
+
 	CHECK(test_scheduler() == 0);
 	CHECK(total.errors == 5);
 	CHECK(total.unmatched_exits == 11);

@@ -13,6 +13,8 @@ const volatile __u32 target_tgid;
 volatile __u64 observation_start_ns;
 const volatile __u32 stream_events;
 const volatile __u8 io_direction[SYSCALL_NR_LIMIT];
+const volatile __u32 disk_major;
+const volatile __u32 disk_minor;
 const volatile __u32 want_io;
 const volatile __u32 want_stacks;
 const volatile __u64 threshold_ns;
@@ -557,5 +559,120 @@ int BPF_PROG(on_migration, struct task_struct *task, int destination)
 	cpu = this_cpu_stats();
 	if (cpu)
 		cpu->cpu_migrations++;
+	return 0;
+}
+
+/* Track the submitting context only for single-bio requests. */
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 4096);
+	__type(key, __u64);
+	__type(value, __u32);
+} bio_owners SEC(".maps");
+
+struct observer_issue {
+	__u64 start_ns;
+	__u64 target_bio;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 4096);
+	__type(key, __u64);
+	__type(value, struct observer_issue);
+} requests SEC(".maps");
+
+SEC("tp_btf/block_bio_queue")
+int BPF_PROG(on_bio_queue, struct bio *bio)
+{
+	__u64 key = (__u64)bio;
+	__u32 owner = target_tgid;
+
+	(void)ctx;
+	if (is_target(bpf_get_current_pid_tgid()))
+		bpf_map_update_elem(&bio_owners, &key, &owner, BPF_ANY);
+	else if (bpf_map_lookup_elem(&bio_owners, &key))
+		bpf_map_delete_elem(&bio_owners, &key);
+	return 0;
+}
+
+SEC("tp_btf/block_bio_complete")
+int BPF_PROG(on_bio_done, struct request_queue *queue, struct bio *bio)
+{
+	__u64 key = (__u64)bio;
+
+	(void)ctx;
+	(void)queue;
+	if (bpf_map_lookup_elem(&bio_owners, &key))
+		bpf_map_delete_elem(&bio_owners, &key);
+	return 0;
+}
+
+SEC("tp_btf/block_rq_issue")
+int BPF_PROG(on_issue, struct request *rq)
+{
+	struct gendisk *disk = BPF_CORE_READ(rq, q, disk);
+	struct observer_issue issue = {};
+	__u64 key = (__u64)rq;
+	struct bio *bio;
+	__u64 bio_key;
+
+	(void)ctx;
+	if (!disk || BPF_CORE_READ(disk, major) != disk_major ||
+	    BPF_CORE_READ(disk, first_minor) != disk_minor)
+		return 0;
+	issue.start_ns = bpf_ktime_get_ns();
+	bio = BPF_CORE_READ(rq, bio);
+	bio_key = (__u64)bio;
+	if (bio && bio == BPF_CORE_READ(rq, biotail) &&
+	    bpf_map_lookup_elem(&bio_owners, &bio_key))
+		issue.target_bio = bio_key;
+	/* Reissues restart the clock even if a requeue event was missed. */
+	if (bpf_map_update_elem(&requests, &key, &issue, BPF_ANY)) {
+		struct syscall_stats *cpu = this_cpu_stats();
+
+		if (cpu)
+			cpu->disk.dropped++;
+	}
+	return 0;
+}
+
+SEC("tp_btf/block_rq_requeue")
+int BPF_PROG(on_requeue, struct request *rq)
+{
+	__u64 key = (__u64)rq;
+
+	(void)ctx;
+	if (!bpf_map_delete_elem(&requests, &key)) {
+		struct syscall_stats *cpu = this_cpu_stats();
+
+		if (cpu)
+			cpu->disk.requeues++;
+	}
+	return 0;
+}
+
+SEC("tp_btf/block_rq_complete")
+int BPF_PROG(on_complete, struct request *rq, blk_status_t status, unsigned int bytes)
+{
+	__u64 now = bpf_ktime_get_ns(), key = (__u64)rq;
+	struct observer_issue *entry, issue;
+	struct syscall_stats *cpu;
+	__u32 remaining;
+
+	(void)ctx;
+	(void)status;
+	entry = bpf_map_lookup_elem(&requests, &key);
+	if (!entry || BPF_CORE_READ_INTO(&remaining, rq, __data_len) ||
+	    !request_finished(remaining, bytes))
+		return 0;
+	issue = *entry;
+	bpf_map_delete_elem(&requests, &key);
+	cpu = this_cpu_stats();
+	if (cpu) {
+		add_duration(&cpu->disk.device, now - issue.start_ns);
+		if (issue.target_bio)
+			add_duration(&cpu->disk.target, now - issue.start_ns);
+	}
 	return 0;
 }

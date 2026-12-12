@@ -300,6 +300,42 @@ time.sleep(0.04)
     print("Combined modes, grouped FDs", len(fds), "ungrouped", row["io_ungrouped"])
 
 
+def check_disk(folder):
+    for bad in ("8", "-1:2", "8:", "8:48x", "4096:0", "0:1048576"):
+        run("-B", bad, 1, success=False)
+    dev = folder.stat().st_dev
+    disk = f"{os.major(dev)}:{os.minor(dev)}"
+    sysdev = Path("/sys/dev/block") / disk
+    if not sysdev.exists():
+        print("Disk demo needs a block-backed temporary directory, skipping")
+        return
+    if (sysdev / "partition").exists():
+        disk = (sysdev.resolve().parent / "dev").read_text().strip()
+    path = folder / "direct.dat"
+    _, out, _ = controlled(["-B", disk, "-I", "-d", 2], f"""
+import mmap
+buf = mmap.mmap(-1, 4096)
+buf[:] = b"x" * 4096
+fd = os.open({str(path)!r}, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_DIRECT, 0o600)
+for i in range(32):
+    if os.pwrite(fd, buf, i * 4096) != 4096: raise RuntimeError("short write")
+os.fsync(fd)
+os.close(fd)
+""")
+    active, quiet = map(json.loads, out.splitlines())
+    device = active["block_io_device"]
+    print("Device", device, "attributed", active["block_io_requests"],
+          active["block_io_latency_histogram_us"])
+    assert active["write_bytes"] >= 32 * 4096
+    assert device["id"] == disk and not device["dropped_issues"]
+    assert device["requests"] == sum(device["latency_histogram_us"]) > 0
+    assert active["block_io_requests"] == sum(active["block_io_latency_histogram_us"])
+    assert active["block_io_requests"] <= device["requests"]
+    if not active["block_io_requests"]:
+        print("No single-bio origin confirmed on this device")
+    assert not quiet["block_io_requests"]
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -315,3 +351,4 @@ if __name__ == "__main__":
         check_stacks(Path(tmp))
         check_io()
         check_io_capacity(Path(tmp))
+        check_disk(Path(tmp))

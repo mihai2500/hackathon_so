@@ -72,6 +72,31 @@ int io_update(struct io_table *previous, struct io_table *interval, int fd,
 	return 0;
 }
 
+static void duration_add(struct duration_stats *sum, const struct duration_stats *part)
+{
+	sum->total_ns += part->total_ns;
+	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		sum->hist[b] += part->hist[b];
+}
+
+static struct duration_stats duration_delta(struct duration_stats cur,
+					    const struct duration_stats *prev)
+{
+	cur.total_ns -= prev->total_ns;
+	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		cur.hist[b] -= prev->hist[b];
+	return cur;
+}
+
+static __u64 duration_count(const struct duration_stats *duration)
+{
+	__u64 count = 0;
+
+	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		count += duration->hist[b];
+	return count;
+}
+
 struct syscall_stats stats_sum(const struct syscall_stats *values,
 			       int num_cpus, __s64 now_ns)
 {
@@ -89,24 +114,21 @@ struct syscall_stats stats_sum(const struct syscall_stats *values,
 		total.scheduler.switches += s->scheduler.switches;
 		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 			total.duration_hist[b] += s->duration_hist[b];
+		duration_add(&total.disk.device, &s->disk.device);
+		duration_add(&total.disk.target, &s->disk.target);
+		total.disk.requeues += s->disk.requeues;
+		total.disk.dropped += s->disk.dropped;
 		io_add(&total.io, &s->io);
 		total.io_ungrouped += s->io_ungrouped;
-		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-			total.io_latency.hist[b] += s->io_latency.hist[b];
+		duration_add(&total.io_latency, &s->io_latency);
 		total.faults.minor += s->faults.minor;
 		total.faults.major += s->faults.major;
 		total.faults.missed += s->faults.missed;
-		total.faults.latency.total_ns += s->faults.latency.total_ns;
-		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-			total.faults.latency.hist[b] += s->faults.latency.hist[b];
-		total.off_cpu.total_ns += s->off_cpu.total_ns;
+		duration_add(&total.faults.latency, &s->faults.latency);
 		total.blocked_ns += s->blocked_ns;
 		total.off_runnable_ns += s->off_runnable_ns;
-		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-			total.off_cpu.hist[b] += s->off_cpu.hist[b];
-		total.runnable.total_ns += s->runnable.total_ns;
-		for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-			total.runnable.hist[b] += s->runnable.hist[b];
+		duration_add(&total.off_cpu, &s->off_cpu);
+		duration_add(&total.runnable, &s->runnable);
 		total.errors += s->errors;
 		total.cpu_migrations += s->cpu_migrations;
 		total.event_drops += s->event_drops;
@@ -129,33 +151,27 @@ struct syscall_interval stats_delta(const struct syscall_stats *current,
 			current->duration_hist[b] - previous->duration_hist[b];
 		delta.syscall_count += delta.stats.duration_hist[b];
 	}
+	delta.stats.disk.device = duration_delta(current->disk.device, &previous->disk.device);
+	delta.stats.disk.target = duration_delta(current->disk.target, &previous->disk.target);
+	delta.stats.disk.requeues = current->disk.requeues - previous->disk.requeues;
+	delta.stats.disk.dropped = current->disk.dropped - previous->disk.dropped;
 	delta.elapsed_ns = elapsed_ns;
 	delta.stats.io = io_difference(current->io, previous->io);
 	delta.stats.io_ungrouped = current->io_ungrouped - previous->io_ungrouped;
-	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		delta.stats.io_latency.hist[b] =
-			current->io_latency.hist[b] - previous->io_latency.hist[b];
+	delta.stats.io_latency =
+		duration_delta(current->io_latency, &previous->io_latency);
 	delta.stats.faults.minor = current->faults.minor - previous->faults.minor;
 	delta.stats.faults.major = current->faults.major - previous->faults.major;
 	delta.stats.faults.missed = current->faults.missed - previous->faults.missed;
-	delta.stats.faults.latency.total_ns =
-		current->faults.latency.total_ns - previous->faults.latency.total_ns;
-	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		delta.stats.faults.latency.hist[b] =
-			current->faults.latency.hist[b] - previous->faults.latency.hist[b];
-	delta.stats.off_cpu.total_ns =
-		current->off_cpu.total_ns - previous->off_cpu.total_ns;
+	delta.stats.faults.latency =
+		duration_delta(current->faults.latency, &previous->faults.latency);
 	delta.stats.blocked_ns = current->blocked_ns - previous->blocked_ns;
 	delta.stats.off_runnable_ns =
 		current->off_runnable_ns - previous->off_runnable_ns;
-	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		delta.stats.off_cpu.hist[b] =
-			current->off_cpu.hist[b] - previous->off_cpu.hist[b];
-	delta.stats.runnable.total_ns =
-		current->runnable.total_ns - previous->runnable.total_ns;
-	for (int b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		delta.stats.runnable.hist[b] =
-			current->runnable.hist[b] - previous->runnable.hist[b];
+	delta.stats.off_cpu =
+		duration_delta(current->off_cpu, &previous->off_cpu);
+	delta.stats.runnable =
+		duration_delta(current->runnable, &previous->runnable);
 	delta.stats.errors = current->errors - previous->errors;
 	delta.stats.cpu_migrations = current->cpu_migrations - previous->cpu_migrations;
 	delta.stats.event_drops = current->event_drops - previous->event_drops;
@@ -300,6 +316,25 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 			len = snprintf(buf, size, ",\"rss_bytes\":%llu", delta->rss_bytes);
 		else
 			len = snprintf(buf, size, ",\"rss_bytes\":null");
+		if (len < 0 || (size_t)len >= size)
+			return -1;
+		buf += len;
+		size -= len;
+	}
+	if (delta->show_disk) {
+		const struct disk_stats_observed *d = &s->disk;
+		const __u64 *dev = d->device.hist, *own = d->target.hist;
+
+		len = snprintf(buf, size,
+			       ",\"block_io_requests\":%llu,"
+			       "\"block_io_latency_histogram_us\":[%llu,%llu,%llu,%llu,%llu],"
+			       "\"block_io_device\":{\"id\":\"%u:%u\",\"requests\":%llu,"
+			       "\"latency_histogram_us\":[%llu,%llu,%llu,%llu,%llu],"
+			       "\"requeues\":%llu,\"dropped_issues\":%llu}",
+			       duration_count(&d->target), own[0], own[1], own[2], own[3],
+			       own[4], delta->disk_major, delta->disk_minor,
+			       duration_count(&d->device), dev[0], dev[1], dev[2], dev[3],
+			       dev[4], d->requeues, d->dropped);
 		if (len < 0 || (size_t)len >= size)
 			return -1;
 		buf += len;

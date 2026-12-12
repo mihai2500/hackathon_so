@@ -40,6 +40,9 @@ struct syscall_interval {
 	double cpu_percent;
 	const struct io_table *io;
 	__u64 elapsed_ns;
+	int show_disk;
+	unsigned int disk_major;
+	unsigned int disk_minor;
 	int show_rss;
 	int rss_available;
 	__u64 rss_bytes;

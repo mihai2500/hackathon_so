@@ -93,7 +93,20 @@ struct transfer_counts {
 	__u64 errors;
 };
 
+struct disk_stats_observed {
+	struct duration_stats device;
+	struct duration_stats target;
+	__u64 requeues;
+	__u64 dropped;
+};
+
+static inline int request_finished(__u32 remaining, __u32 completed)
+{
+	return completed >= remaining;
+}
+
 struct syscall_stats {
+	struct disk_stats_observed disk;
 	struct transfer_counts io;
 	struct duration_stats io_latency;
 	__u64 io_ungrouped;

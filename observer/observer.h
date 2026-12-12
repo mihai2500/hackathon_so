@@ -19,7 +19,33 @@ struct syscall_metrics {
 	__u64 errors;
 };
 
+struct scheduler_stats {
+	/* Closed CPU ns, minus the switch-in timestamp while running.
+	 * One aligned word keeps a live read from mixing two slice states.
+	 */
+	__s64 balance_ns;
+	__u64 switches;
+};
+
+static inline void scheduler_switch(struct scheduler_stats *cpu, int outgoing,
+				    int incoming, __s64 now, __s64 start)
+{
+	__s64 balance = cpu->balance_ns;
+
+	if (outgoing) {
+		/* A first switch-out can belong to a task running at attach. */
+		if (balance >= 0)
+			balance = -start;
+		balance += now;
+		cpu->switches++;
+	}
+	if (incoming)
+		balance -= now;
+	cpu->balance_ns = balance;
+}
+
 struct syscall_stats {
+	struct scheduler_stats scheduler;
 	/* Completed syscalls, bucketed by duration. */
 	__u64 duration_hist[SYSCALL_HIST_BUCKETS];
 	/* Negative return values. */

@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 
 # bpftool often lives in sbin, which isn't usually in PATH
 SET_PATH = 'export PATH="$$PATH:/usr/sbin:/usr/local/sbin"; '
@@ -40,16 +40,34 @@ cc_library(
     includes = ["."],
 )
 
+cc_library(
+    name = "stats",
+    srcs = ["stats.c"],
+    hdrs = [
+        "observer.h",
+        "stats.h",
+    ],
+    copts = ["-Wall", "-Wextra"],
+)
+
+cc_test(
+    name = "stats_test",
+    size = "small",
+    srcs = ["stats_test.c"],
+    copts = ["-Wall", "-Wextra"],
+    deps = [":stats"],
+)
+
 cc_binary(
     name = "observer",
-    srcs = [
-        "main.c",
-        "observer.h",
-    ],
+    srcs = ["main.c"],
     copts = [
         "-Wall",
         "-Wextra",
     ],
     linkopts = ["-lbpf"],
-    deps = [":observer_skel"],
+    deps = [
+        ":observer_skel",
+        ":stats",
+    ],
 )

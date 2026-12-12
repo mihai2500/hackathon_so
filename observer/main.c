@@ -9,7 +9,7 @@
 #include <linux/types.h>
 #include <bpf/libbpf.h>
 
-#include "observer.h"
+#include "stats.h"
 #include "observer.skel.h"
 
 #define SAMPLE_INTERVAL_SEC 1
@@ -36,79 +36,35 @@ static int parse_pid(const char *str, pid_t *pid)
 	return 0;
 }
 
-static void stats_add(struct syscall_stats *dst,
-			  const struct syscall_stats *src)
+static int print_sample(pid_t pid, const struct syscall_interval *delta)
 {
-	int b;
+	char line[512];
+	time_t timestamp = time(NULL);
 
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		dst->duration_hist[b] += src->duration_hist[b];
-
-	dst->errors += src->errors;
-	dst->unmatched_exits += src->unmatched_exits;
-	dst->start_failures += src->start_failures;
-}
-
-static void stats_sub(struct syscall_stats *dst,
-			  const struct syscall_stats *src)
-{
-	/* TODO 5: dst -= src, field by field (see stats_add()). */
-	(void)dst;
-	(void)src;
-}
-
-static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
-			   int ncpus, struct syscall_stats *total)
-{
-	__u32 zero = 0;
-	int cpu;
-	int err;
-
-	/*
-	 * TODO 6: stats is a PERCPU_ARRAY. Read key 0 into percpu (one entry
-	 * per CPU) with bpf_map__lookup_elem() and sum all entries into total.
-	 */
-	(void)map;
-	(void)percpu;
-	(void)ncpus;
-	(void)zero;
-	(void)cpu;
-	(void)err;
-	(void)stats_add;
-	memset(total, 0, sizeof(*total));
+	if (timestamp == (time_t)-1) {
+		perror("time");
+		return -1;
+	}
+	if (stats_format_json(line, sizeof(line), timestamp, pid, delta)) {
+		fprintf(stderr, "Failed to format stats\n");
+		return -1;
+	}
+	if (fputs(line, stdout) == EOF || fflush(stdout) == EOF) {
+		perror("Failed to write stats");
+		return -1;
+	}
 	return 0;
-}
-
-static void print_sample(pid_t pid, const struct syscall_stats *s)
-{
-	unsigned long long calls = 0;
-	int b;
-
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		calls += s->duration_hist[b];
-
-	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
-	printf(",\"syscall_count\":%llu", calls);
-	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
-	printf(",\"unmatched_exits\":%llu",
-		   (unsigned long long)s->unmatched_exits);
-	printf(",\"start_failures\":%llu",
-		   (unsigned long long)s->start_failures);
-	printf(",\"syscall_duration_histogram\":[");
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		printf("%s%llu", b ? "," : "",
-			   (unsigned long long)s->duration_hist[b]);
-	printf("]}\n");
-	fflush(stdout);
 }
 
 int main(int argc, char **argv)
 {
-	struct syscall_stats prev = {0}, cur, delta;
-	struct syscall_stats *percpu = NULL;
+	const struct sigaction action = {.sa_handler = on_signal};
+	const __u32 key = 0;
+	struct syscall_stats prev = {0};
+	struct syscall_stats *values = NULL;
 	struct observer_bpf *skel = NULL;
 	int ret = 1;
-	int ncpus;
+	int num_cpus;
 	pid_t pid;
 	int err;
 
@@ -117,15 +73,21 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	ncpus = libbpf_num_possible_cpus();
-	if (ncpus <= 0) {
+	num_cpus = libbpf_num_possible_cpus();
+	if (num_cpus < 0) {
 		fprintf(stderr, "Cannot determine CPU count: %s\n",
-			strerror(-ncpus));
+			strerror(-num_cpus));
 		return 1;
 	}
 
-	percpu = calloc(ncpus, sizeof(*percpu));
-	if (!percpu) {
+	if (sigaction(SIGINT, &action, NULL) ||
+	    sigaction(SIGTERM, &action, NULL)) {
+		perror("sigaction");
+		return 1;
+	}
+
+	values = calloc((size_t)num_cpus, sizeof(*values));
+	if (!values) {
 		perror("calloc");
 		goto out;
 	}
@@ -138,38 +100,48 @@ int main(int argc, char **argv)
 	skel->rodata->target_tgid = pid;
 
 	err = observer_bpf__load(skel);
-	if (!err)
-		err = observer_bpf__attach(skel);
 	if (err) {
-		fprintf(stderr, "Failed to load/attach BPF programs: %s\n",
+		fprintf(stderr, "Failed to load BPF programs: %s\n",
+			strerror(-err));
+		goto out;
+	}
+	err = observer_bpf__attach(skel);
+	if (err) {
+		fprintf(stderr, "Failed to attach BPF programs: %s\n",
 			strerror(-err));
 		goto out;
 	}
 
-	signal(SIGINT, on_signal);
-	signal(SIGTERM, on_signal);
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 
 	while (!stopping) {
+		struct syscall_stats cur;
+		struct syscall_interval delta;
+
 		sleep(SAMPLE_INTERVAL_SEC);
 		if (stopping)
-			break; /* don't emit a partial interval */
+			break;
 
-		err = read_totals(skel->maps.stats, percpu, ncpus, &cur);
+		err = bpf_map__lookup_elem(
+			skel->maps.stats, &key, sizeof(key), values,
+			(size_t)num_cpus * sizeof(*values), 0);
 		if (err) {
+			if (err == -EINTR && stopping)
+				break;
 			fprintf(stderr, "Failed to read stats: %s\n",
 				strerror(-err));
 			goto out;
 		}
-		delta = cur;
-		stats_sub(&delta, &prev);
+		cur = stats_sum(values, num_cpus);
+		delta = stats_delta(&cur, &prev);
+		if (print_sample(pid, &delta))
+			goto out;
 		prev = cur;
-		print_sample(pid, &delta);
 	}
 	ret = 0;
 
 out:
 	observer_bpf__destroy(skel);
-	free(percpu);
+	free(values);
 	return ret;
 }

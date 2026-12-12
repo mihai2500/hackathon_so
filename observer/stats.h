@@ -47,6 +47,7 @@ struct syscall_interval {
 	struct syscall_stats stats;
 	__u64 syscall_count;
 	double cpu_percent;
+	const struct syscall_metrics *by_id;
 	const struct slow_calls *slowest;
 	const struct io_table *io;
 	__u64 elapsed_ns;

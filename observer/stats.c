@@ -25,6 +25,10 @@ const char *syscall_name(__u32 id)
 		SYSCALL_NAME(connect), SYSCALL_NAME(bind), SYSCALL_NAME(listen),
 		SYSCALL_NAME(recvmsg), SYSCALL_NAME(sendmsg), SYSCALL_NAME(ioctl),
 		SYSCALL_NAME(fcntl), SYSCALL_NAME(lseek), SYSCALL_NAME(brk),
+		SYSCALL_NAME(preadv), SYSCALL_NAME(pwritev),
+		SYSCALL_NAME(preadv2), SYSCALL_NAME(pwritev2),
+		SYSCALL_NAME(getppid), SYSCALL_NAME(getuid), SYSCALL_NAME(geteuid),
+		SYSCALL_NAME(getgid), SYSCALL_NAME(getegid), SYSCALL_NAME(pipe2),
 		SYSCALL_NAME(mprotect), SYSCALL_NAME(sched_yield),
 	};
 #undef SYSCALL_NAME
@@ -252,6 +256,22 @@ void stats_top_add(struct syscall_top *top, __u32 id,
 	top->entries[pos] = (struct syscall_rank){.id = id, .metrics = *metrics};
 }
 
+static int format_type(char **buf, size_t *size, int comma, __u32 id,
+		       const struct syscall_metrics *m)
+{
+	int len = snprintf(*buf, *size,
+			   "%s{\"name\":\"%s\",\"id\":%u,\"count\":%llu,"
+			   "\"total_us\":%llu,\"max_us\":%llu,\"errors\":%llu}",
+			   comma ? "," : "", syscall_name(id), id, m->count,
+			   m->total_ns / 1000, m->max_ns / 1000, m->errors);
+
+	if (len < 0 || (size_t)len >= *size)
+		return -1;
+	*buf += len;
+	*size -= len;
+	return 0;
+}
+
 int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		      const struct syscall_interval *delta)
 {
@@ -273,22 +293,30 @@ int stats_format_json(char *buf, size_t size, time_t timestamp, pid_t pid,
 		hist[2], hist[3], hist[4]);
 	if (len < 0 || (size_t)len >= size || top->count > SYSCALL_TOP_COUNT)
 		return -1;
-	for (size_t i = 0; i < top->count; i++) {
-		const struct syscall_rank *entry = &top->entries[i];
-		const struct syscall_metrics *m = &entry->metrics;
-
-		buf += len;
-		size -= len;
-		len = snprintf(buf, size,
-			       "%s{\"name\":\"%s\",\"id\":%u,\"count\":%llu,"
-			       "\"total_us\":%llu,\"max_us\":%llu,\"errors\":%llu}",
-			       i ? "," : "", syscall_name(entry->id), entry->id,
-			       m->count, m->total_ns / 1000, m->max_ns / 1000, m->errors);
-		if (len < 0 || (size_t)len >= size)
-			return -1;
-	}
 	buf += len;
 	size -= len;
+	for (size_t i = 0; i < top->count; i++) {
+		const struct syscall_rank *entry = &top->entries[i];
+
+		if (format_type(&buf, &size, i != 0, entry->id, &entry->metrics))
+			return -1;
+	}
+	if (delta->by_id) {
+		int comma = 0;
+
+		len = snprintf(buf, size, "],\"syscalls_by_id\":[");
+		if (len < 0 || (size_t)len >= size)
+			return -1;
+		buf += len;
+		size -= len;
+		for (__u32 id = 0; id < SYSCALL_NR_LIMIT; id++) {
+			if (!delta->by_id[id].count)
+				continue;
+			if (format_type(&buf, &size, comma, id, &delta->by_id[id]))
+				return -1;
+			comma = 1;
+		}
+	}
 	len = snprintf(buf, size,
 		       "],\"cpu_time_ms\":%.6f,\"cpu_percent\":%.6f,"
 		       "\"cpu_migrations\":%llu,"

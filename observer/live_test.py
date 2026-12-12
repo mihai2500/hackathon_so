@@ -352,6 +352,33 @@ for delay in (0.03, 0.06, 0.01):
     print("Slowest calls in ns", [c["duration_ns"] for c in calls])
 
 
+def check_breakdown():
+    _, out, _ = controlled(["-p", "-n", 2, "-I", "-d", 2], """
+for _ in range(25):
+    os.getpid()
+    os.getppid()
+    os.getuid()
+    os.getgid()
+    os.geteuid()
+    os.getegid()
+    try:
+        os.close(-1)
+    except OSError:
+        pass
+""")
+    active, quiet = map(json.loads, out.splitlines())
+    types = active["syscalls_by_id"]
+    assert [t["id"] for t in types] == sorted({t["id"] for t in types})
+    assert len(types) >= 7 and len(active["top_syscalls"]) == 5
+    assert all(t in types for t in active["top_syscalls"])
+    assert sum(t["count"] for t in types) == active["syscall_count"]
+    assert sum(t["errors"] for t in types) == active["syscall_errors"]
+    assert next(t for t in types if t["name"] == "close")["errors"] >= 25
+    assert not quiet["syscalls_by_id"]
+    print("Syscall types", len(types), "calls", active["syscall_count"],
+          "errors", active["syscall_errors"])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
@@ -369,3 +396,4 @@ if __name__ == "__main__":
         check_io_capacity(Path(tmp))
         check_disk(Path(tmp))
         check_slowest()
+        check_breakdown()

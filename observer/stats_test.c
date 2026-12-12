@@ -186,6 +186,17 @@ int main(void)
 	CHECK(strstr(line, "\"slowest_calls\":[{\"name\":\"read\""));
 	CHECK(stats_format_json(line, strlen(line), 1, 42, &fd) == -1);
 
+	static struct syscall_metrics all[SYSCALL_NR_LIMIT];
+	static char large[32768 + SYSCALL_NR_LIMIT * 192];
+
+	for (size_t n = 0; n < SYSCALL_NR_LIMIT; n++)
+		all[n] = (struct syscall_metrics){~0ULL, ~0ULL, ~0ULL, ~0ULL};
+	fd.by_id = all;
+	CHECK(stats_format_json(line, sizeof(line), 1, 42, &fd) == -1);
+	CHECK(stats_format_json(large, sizeof(large), 1, 42, &fd) == 0);
+	CHECK(strstr(large, "\"syscalls_by_id\":["));
+	CHECK(strstr(large, "\"id\":1023,\"count\":18446744073709551615"));
+
 	CHECK(test_scheduler() == 0);
 	CHECK(total.errors == 5);
 	CHECK(total.unmatched_exits == 11);

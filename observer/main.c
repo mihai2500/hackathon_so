@@ -75,6 +75,7 @@ struct event_sink {
 	struct slow_calls slowest;
 };
 
+static int all_types;
 static int alert_us;
 
 static int write_stack(FILE *file, const struct observer_stack_record *stack)
@@ -141,7 +142,8 @@ static int write_event(void *ctx, void *data, size_t size)
 
 static int print_sample(pid_t pid, const struct syscall_interval *delta)
 {
-	char line[32768];
+	/* Single-threaded output, bounded even with every syscall and FD present. */
+	static char line[32768 + SYSCALL_NR_LIMIT * 192];
 	time_t timestamp = time(NULL);
 
 	if (timestamp == (time_t)-1) {
@@ -161,11 +163,13 @@ static int print_sample(pid_t pid, const struct syscall_interval *delta)
 
 static int read_syscall_top(const struct bpf_map *completed,
 			    struct syscall_metrics *values, int num_cpus,
-			    struct syscall_top *top)
+			    struct syscall_top *top, struct syscall_metrics *by_id)
 {
 	__u32 id;
 	int err;
 
+	if (by_id)
+		memset(by_id, 0, SYSCALL_NR_LIMIT * sizeof(*by_id));
 	/* Each interval starts empty, so retired counters are zero-based deltas. */
 	while (!(err = bpf_map__get_next_key(completed, NULL, &id, sizeof(id)))) {
 		struct syscall_metrics total;
@@ -176,6 +180,8 @@ static int read_syscall_top(const struct bpf_map *completed,
 		if (err)
 			return err;
 		total = syscall_metrics_sum(values, num_cpus);
+		if (by_id && id < SYSCALL_NR_LIMIT)
+			by_id[id] = total;
 		stats_top_add(top, id, &total);
 	}
 	return err == -ENOENT ? 0 : err;
@@ -188,6 +194,7 @@ struct target {
 	struct observer_bpf *skel;
 	struct ring_buffer *ring;
 	const struct bpf_map *active, *idle;
+	struct syscall_metrics *by_id;
 	struct event_sink sink;
 	struct io_table previous_io;
 	struct syscall_stats prev;
@@ -234,6 +241,13 @@ static int attach_target(struct target *target, FILE *events)
 	struct observer_bpf *skel;
 	int err;
 
+	if (all_types) {
+		target->by_id = calloc(SYSCALL_NR_LIMIT, sizeof(*target->by_id));
+		if (!target->by_id) {
+			perror("allocate per-syscall table");
+			return -1;
+		}
+	}
 	skel = target->skel = observer_bpf__open();
 	if (!skel) {
 		fprintf(stderr, "Failed to open BPF object\n");
@@ -386,7 +400,9 @@ static int sample_target(struct target *target, struct syscall_stats *values,
 	cur = stats_sum(values, num_cpus, now_ns);
 	delta = stats_delta(&cur, &target->prev, now_ns - target->previous_ns);
 	cur.scheduler.balance_ns = delta.stats.scheduler.balance_ns;
-	err = read_syscall_top(completed, syscall_values, num_cpus, &delta.top);
+	delta.by_id = target->by_id;
+	err = read_syscall_top(completed, syscall_values, num_cpus,
+			       &delta.top, target->by_id);
 	if (err) {
 		if (err == -EINTR && stopping)
 			return 0;
@@ -454,7 +470,7 @@ int main(int argc, char **argv)
 	FILE *events = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "n:B:FRsIi:d:o:l:e:a:qvh")) != -1) {
+	while ((opt = getopt(argc, argv, "n:B:FRsIpi:d:o:l:e:a:qvh")) != -1) {
 		switch (opt) {
 		case 'F':
 			show_faults = 1;
@@ -477,6 +493,9 @@ int main(int argc, char **argv)
 			if (parse_disk(optarg))
 				goto usage;
 			show_disk = 1;
+			break;
+		case 'p':
+			all_types = 1;
 			break;
 		case 'a':
 			if (parse_positive(optarg, &alert_us))
@@ -618,6 +637,7 @@ int main(int argc, char **argv)
 
 out:
 	for (int i = 0; i < count; i++) {
+		free(targets[i].by_id);
 		ring_buffer__free(targets[i].ring);
 		observer_bpf__destroy(targets[i].skel);
 	}
@@ -635,7 +655,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-n 1..16] [-B major:minor] [-F] [-R] [-s] [-I] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
+	fprintf(stderr, "Usage: %s [-n 1..16] [-B major:minor] [-F] [-R] [-s] [-I] [-p] [-a threshold-us] [-e new-events] [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID [PID ...]\n"
 			"User stacks (-s) require -a and -e.\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;

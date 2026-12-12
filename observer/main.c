@@ -92,7 +92,9 @@ int main(int argc, char **argv)
 	const struct bpf_map *active_metrics, *idle_metrics;
 	struct timespec deadline, sampled;
 	__u64 previous_ns;
-	const int show_timing = getenv("OBSERVER_TIMING") != NULL;
+	int show_timing = getenv("OBSERVER_TIMING") != NULL;
+	int quiet = 0;
+	const char *log_path = NULL;
 	int ret = 1;
 	int num_cpus;
 	pid_t pid;
@@ -102,8 +104,17 @@ int main(int argc, char **argv)
 	const char *output = NULL;
 	long remaining;
 
-	while ((opt = getopt(argc, argv, "i:d:o:h")) != -1) {
+	while ((opt = getopt(argc, argv, "i:d:o:l:qvh")) != -1) {
 		switch (opt) {
+		case 'v':
+			show_timing = 1;
+			break;
+		case 'q':
+			quiet = 1;
+			break;
+		case 'l':
+			log_path = optarg;
+			break;
 		case 'i':
 			if (parse_positive(optarg, &interval))
 				goto usage;
@@ -120,9 +131,26 @@ int main(int argc, char **argv)
 		}
 	}
 	if (argc - optind != 1 || parse_positive(argv[optind], &pid) ||
-	    duration % interval)
+	    duration % interval || (quiet && show_timing))
 		goto usage;
 	remaining = duration ? duration / interval : -1;
+	if (log_path) {
+		FILE *log = fopen(log_path, "wx");
+
+		if (!log) {
+			perror(log_path);
+			return 1;
+		}
+		if (dup2(fileno(log), STDERR_FILENO) < 0) {
+			perror("redirect diagnostics");
+			fclose(log);
+			return 1;
+		}
+		if (fclose(log)) {
+			perror("close diagnostic stream");
+			return 1;
+		}
+	}
 	if (output && !freopen(output, "wx", stdout)) {
 		perror(output);
 		return 1;
@@ -176,7 +204,8 @@ int main(int argc, char **argv)
 
 	previous_ns = monotonic_ns(&deadline);
 	skel->bss->observation_start_ns = previous_ns;
-	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
+	if (!quiet)
+		fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 
 	while (!stopping && remaining) {
 		const struct bpf_map *completed = active_metrics;
@@ -259,7 +288,7 @@ out:
 	return ret;
 
 usage:
-	fprintf(stderr, "Usage: %s [-i seconds] [-d seconds] [-o new-file] PID\n"
+	fprintf(stderr, "Usage: %s [-q|-v] [-l new-log] [-i seconds] [-d seconds] [-o new-file] PID\n"
 			"Duration must be a multiple of the interval.\n", argv[0]);
 	return opt == 'h' ? 0 : 1;
 }

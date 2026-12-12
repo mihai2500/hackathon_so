@@ -58,6 +58,19 @@ def check_options(folder):
     print("Capture options passed")
 
 
+def check_logging(folder):
+    log = folder / "trace.log"
+    verbose = run("-v", "-l", log, "-d", 1, 2147483647)
+    assert not verbose.stderr and json.loads(verbose.stdout)["syscall_count"] == 0
+    assert "Watching PID" in log.read_text() and "elapsed_ns=" in log.read_text()
+    quiet = run("-q", "-d", 1, 2147483647)
+    assert not quiet.stderr and json.loads(quiet.stdout)["pid"] == 2147483647
+    assert run("-q", "-v", 1, success=False).stderr
+    assert run("-l", log, 1, success=False).stderr
+    print("Logging passed")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check_options(Path(tmp))
+        check_logging(Path(tmp))

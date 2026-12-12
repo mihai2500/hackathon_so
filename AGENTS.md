@@ -15,3 +15,19 @@
 - Verifică imediat rezultatul fiecărui `bpf_map_lookup_elem()` pentru `NULL`, înainte de orice acces. Verifică și rezultatul `bpf_ringbuf_reserve()`, apoi finalizează fiecare rezervare reușită prin `submit` sau `discard`. Folosește numai bucle strict mărginite, cu o limită mică și constantă pentru `#pragma unroll` sau cu un număr maxim explicit de iterații pentru `bpf_loop`.
 - Citește memoria externă numai prin `BPF_CORE_READ()` pentru câmpuri de kernel cu relocări CO-RE, `bpf_probe_read_kernel()` pentru alte citiri din kernel și `bpf_probe_read_user()` pentru memoria procesului. Accesează stiva proprie, valorile din hărți și rezervările ring buffer în limitele validate de verifier. Folosește helperii BPF în kernel și `DIE` în user-space.
 - Include în fiecare `*.bpf.c` declarația `char LICENSE[] SEC("license") = "GPL";`. Compilează în WSL ca utilizator obișnuit. Rulează cu `sudo` orice loader eBPF, de exemplu `wsl sudo ./app`. Când există surse BPF în folder, `wsl make tsan` și `wsl make asan` pornesc loaderul cu `sudo`. Pentru un loader care folosește un obiect extern, transmite explicit `SUDO=sudo` acestor ținte.
+
+## Reguli obligatorii pentru tot restul proiectului
+
+1. **English Technical Artifacts.** Scrie toate comentariile din cod și întregul conținut al fișierelor `PLAN.md`, `AI_LOG.md` și `README.md` în engleză clară și concisă, potrivită pentru prezentarea finală.
+2. **Explain Every Change (No Black-Box Code).** După fiecare task implementat, explică în 4–6 puncte ce ai modificat, de ce ai ales soluția și ce compromis implică. Descrie traseul concret al datelor între kernel (eBPF) și user-space: cine produce datele, cum le transmite și cine le consumă. Dacă taskul nu implică un astfel de transfer, precizează acest lucru. Formulează explicația astfel încât utilizatorul să poată prezenta decizia și funcționarea codului în fața juriului.
+3. **Maintain `AI_LOG.md` per Feature.** După fiecare funcționalitate terminată și testată, adaugă la sfârșitul `AI_LOG.md` o intrare în engleză. Înlocuiește textul dintre paranteze drepte cu detaliile funcționalității. Atribuie verificările manuale persoanei care le-a făcut și consemnează numai verificări efectuate.
+
+   ```markdown
+   ### [Feature Name]
+
+   **Problem & Design Thinking:** [Describe the problem, the chosen architecture, and why the BPF map type fits the access pattern, if applicable.]
+
+   **How AI Was Used:** [Summarize the prompt or role, what the agent generated, and what was manually adjusted or checked. Identify who performed each check.]
+
+   **Verification:** [Record the exact test command or commands, including WSL prefixes and arguments, and the observed result.]
+   ```
